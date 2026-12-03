@@ -1,14 +1,32 @@
 import axios from 'axios'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || ''
+const DEFAULT_API_TIMEOUT_MS = 30_000
+const CSRF_TIMEOUT_MS = 15_000
+
+// Single-flight deduplication so concurrent mutations share one CSRF fetch
+let inFlightCsrfPromise: Promise<string> | null = null
 
 // Helper to fetch CSRF token
 export async function fetchCSRFToken(): Promise<string> {
-  const response = await fetch('/auth/csrf-token', {
-    credentials: 'include',
-  })
-  const data = await response.json()
-  return data.csrf_token
+  if (inFlightCsrfPromise) {
+    return inFlightCsrfPromise
+  }
+
+  inFlightCsrfPromise = (async () => {
+    const response = await fetch('/auth/csrf-token', {
+      credentials: 'include',
+      signal: AbortSignal.timeout(CSRF_TIMEOUT_MS),
+    })
+    const data = await response.json()
+    return data.csrf_token
+  })()
+
+  try {
+    return await inFlightCsrfPromise
+  } finally {
+    inFlightCsrfPromise = null
+  }
 }
 
 /**
@@ -22,6 +40,7 @@ const CSRF_METHODS = new Set(['post', 'put', 'patch', 'delete'])
 
 export const apiClient = axios.create({
   baseURL: `${API_BASE_URL}/api/v1`,
+  timeout: DEFAULT_API_TIMEOUT_MS,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -54,6 +73,7 @@ apiClient.interceptors.response.use(
 // Auth client for login/logout operations
 export const authClient = axios.create({
   baseURL: API_BASE_URL,
+  timeout: DEFAULT_API_TIMEOUT_MS,
   headers: {
     'Content-Type': 'application/x-www-form-urlencoded',
   },
@@ -106,6 +126,7 @@ authClient.interceptors.request.use(
 // (multipart/form-data for FormData, application/json for objects, etc.)
 export const webClient = axios.create({
   baseURL: API_BASE_URL,
+  timeout: DEFAULT_API_TIMEOUT_MS,
   withCredentials: true,
 })
 

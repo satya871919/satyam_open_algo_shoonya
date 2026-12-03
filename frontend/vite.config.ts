@@ -70,6 +70,12 @@ export default defineConfig({
             return 'react-vendor'
           }
           if (id.includes('tanstack/react-query')) return 'tanstack'
+          if (id.includes('plotly.js') || id.includes('react-plotly.js')) return 'plotly-vendor'
+          if (id.includes('@codemirror') || id.includes('@uiw/react-codemirror')) return 'codemirror-vendor'
+          if (id.includes('@xyflow/react')) return 'xyflow-vendor'
+          if (id.includes('@openuidev')) return 'openui-vendor'
+          if (id.includes('@radix-ui')) return 'radix-vendor'
+          if (id.includes('lucide-react')) return 'icons-vendor'
         },
       },
     },

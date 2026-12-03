@@ -3,30 +3,19 @@ import { act, render, screen } from '@/test/test-utils'
 import { ANNOUNCE_DELAY_MS, PageLoader } from './page-loader'
 
 describe('PageLoader', () => {
-  it('renders the loading spinner', () => {
-    render(<PageLoader />)
-
-    // Check for loading text
-    expect(screen.getByText('Loading...')).toBeInTheDocument()
-  })
-
-  it('has correct styling classes', () => {
+  it('renders skeleton loading placeholders', () => {
     const { container } = render(<PageLoader />)
 
-    // Check main container has correct classes
+    expect(screen.getByTestId('page-skeleton')).toBeInTheDocument()
+    expect(container.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0)
+  })
+
+  it('has correct container classes', () => {
+    const { container } = render(<PageLoader />)
+
     const mainDiv = container.firstChild as HTMLElement
     expect(mainDiv).toHaveClass('min-h-screen')
-    expect(mainDiv).toHaveClass('flex')
-    expect(mainDiv).toHaveClass('items-center')
-    expect(mainDiv).toHaveClass('justify-center')
-  })
-
-  it('renders the animated spinner icon', () => {
-    const { container } = render(<PageLoader />)
-
-    // Check for animate-spin class on the loader icon
-    const spinner = container.querySelector('.animate-spin')
-    expect(spinner).toBeInTheDocument()
+    expect(mainDiv).toHaveClass('bg-background')
   })
 
   describe('accessibility', () => {
@@ -64,11 +53,10 @@ describe('PageLoader', () => {
       })
     })
 
-    it('keeps the visible text and spinner out of the accessibility tree', () => {
-      const { container } = render(<PageLoader />)
+    it('keeps the visual skeleton out of the accessibility tree', () => {
+      render(<PageLoader />)
 
-      expect(screen.getByText('Loading...')).toHaveAttribute('aria-hidden', 'true')
-      expect(container.querySelector('.animate-spin')).toHaveAttribute('aria-hidden', 'true')
+      expect(screen.getByTestId('page-skeleton')).toHaveAttribute('aria-hidden', 'true')
     })
   })
 })

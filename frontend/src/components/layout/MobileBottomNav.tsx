@@ -1,5 +1,6 @@
 import { Link, useLocation } from 'react-router'
 import { bottomNavItems, isActiveRoute } from '@/config/navigation'
+import { prefetchRoute } from '@/lib/routePrefetch'
 import { cn } from '@/lib/utils'
 
 export function MobileBottomNav() {
@@ -14,6 +15,9 @@ export function MobileBottomNav() {
             <Link
               key={item.href}
               to={item.href}
+              onMouseEnter={() => prefetchRoute(item.href)}
+              onFocus={() => prefetchRoute(item.href)}
+              onTouchStart={() => prefetchRoute(item.href)}
               className={cn(
                 'flex flex-col items-center justify-center gap-1 min-w-[64px] min-h-[44px] px-3 py-2 rounded-lg transition-colors touch-manipulation',
                 active

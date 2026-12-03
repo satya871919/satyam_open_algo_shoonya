@@ -246,9 +246,12 @@ def create_app():
     # Exempt API endpoints from CSRF protection
     csrf.exempt(api_v1_bp)
 
-    # Initialize security and traffic logging middlewares
+    # Initialize security, traffic logging, and response compression/timing middlewares
     init_security_middleware(app)
     init_traffic_logging(app)
+    from utils.response_compression import register_response_optimizations
+
+    register_response_optimizations(app)
 
     # Register blueprints
     app.register_blueprint(auth_bp)

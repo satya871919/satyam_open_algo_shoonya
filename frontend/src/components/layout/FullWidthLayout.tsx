@@ -1,5 +1,7 @@
+import { Suspense } from 'react'
 import { Navigate, Outlet } from 'react-router'
 import { SocketProvider } from '@/components/socket/SocketProvider'
+import { PageLoader } from '@/components/ui/page-loader'
 import { useAuthStore } from '@/stores/authStore'
 
 /**
@@ -20,7 +22,9 @@ export function FullWidthLayout() {
   return (
     <SocketProvider>
       <div className="h-screen bg-background flex flex-col overflow-hidden">
-        <Outlet />
+        <Suspense fallback={<PageLoader />}>
+          <Outlet />
+        </Suspense>
       </div>
     </SocketProvider>
   )

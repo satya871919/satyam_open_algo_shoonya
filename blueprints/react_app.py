@@ -847,7 +847,7 @@ def serve_favicon():
     """Serve favicon."""
     if not is_react_frontend_available():
         return "Not found", 404
-    return send_from_directory(FRONTEND_DIST, "favicon.ico")
+    return send_from_directory(FRONTEND_DIST, "favicon.ico", max_age=86400)
 
 
 @react_bp.route("/logo.png")
@@ -855,7 +855,7 @@ def serve_logo():
     """Serve logo."""
     if not is_react_frontend_available():
         return "Not found", 404
-    return send_from_directory(FRONTEND_DIST, "logo.png")
+    return send_from_directory(FRONTEND_DIST, "logo.png", max_age=86400)
 
 
 @react_bp.route("/apple-touch-icon.png")
@@ -863,7 +863,7 @@ def serve_apple_touch_icon():
     """Serve Apple touch icon."""
     if not is_react_frontend_available():
         return "Not found", 404
-    return send_from_directory(FRONTEND_DIST, "apple-touch-icon.png")
+    return send_from_directory(FRONTEND_DIST, "apple-touch-icon.png", max_age=86400)
 
 
 @react_bp.route("/images/<path:filename>")
@@ -872,7 +872,7 @@ def serve_images(filename):
     images_dir = FRONTEND_DIST / "images"
     if not images_dir.exists():
         return "Images not found", 404
-    return send_from_directory(images_dir, filename)
+    return send_from_directory(images_dir, filename, max_age=86400)
 
 
 @react_bp.route("/sounds/<path:filename>")
@@ -881,7 +881,7 @@ def serve_sounds(filename):
     sounds_dir = FRONTEND_DIST / "sounds"
     if not sounds_dir.exists():
         return "Sounds not found", 404
-    return send_from_directory(sounds_dir, filename)
+    return send_from_directory(sounds_dir, filename, max_age=86400)
 
 
 @react_bp.route("/docs/<path:filename>")

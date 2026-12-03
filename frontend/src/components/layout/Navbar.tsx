@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/sheet'
 import { isActiveRoute, mobileSheetItems, navItems } from '@/config/navigation'
 import { useProfileMenuItems } from '@/hooks/useProfileMenuItems'
+import { prefetchRoute } from '@/lib/routePrefetch'
 import { cn } from '@/lib/utils'
 import { AccountControls } from './AccountControls'
 
@@ -139,6 +140,9 @@ export function Navbar({ fluid = false }: NavbarProps = {}) {
                     <Link
                       key={item.href}
                       to={item.href}
+                      onMouseEnter={() => prefetchRoute(item.href)}
+                      onFocus={() => prefetchRoute(item.href)}
+                      onTouchStart={() => prefetchRoute(item.href)}
                       onClick={() => setMobileOpen(false)}
                       className={cls}
                       aria-current={active ? 'page' : undefined}
@@ -160,6 +164,9 @@ export function Navbar({ fluid = false }: NavbarProps = {}) {
                     <Link
                       key={item.href}
                       to={item.href}
+                      onMouseEnter={() => prefetchRoute(item.href)}
+                      onFocus={() => prefetchRoute(item.href)}
+                      onTouchStart={() => prefetchRoute(item.href)}
                       onClick={() => setMobileOpen(false)}
                       className={cn(
                         'flex items-center gap-3 rounded-lg px-3 py-3 text-sm transition-colors min-h-[44px] touch-manipulation',
@@ -235,6 +242,9 @@ export function Navbar({ fluid = false }: NavbarProps = {}) {
               <Link
                 key={item.href}
                 to={item.href}
+                onMouseEnter={() => prefetchRoute(item.href)}
+                onFocus={() => prefetchRoute(item.href)}
+                onTouchStart={() => prefetchRoute(item.href)}
                 className={className}
                 aria-current={active ? 'page' : undefined}
               >
@@ -270,7 +280,13 @@ export function Navbar({ fluid = false }: NavbarProps = {}) {
                         {item.label}
                       </a>
                     ) : (
-                      <Link to={item.href} aria-current={active ? 'page' : undefined}>
+                      <Link
+                        to={item.href}
+                        onMouseEnter={() => prefetchRoute(item.href)}
+                        onFocus={() => prefetchRoute(item.href)}
+                        onTouchStart={() => prefetchRoute(item.href)}
+                        aria-current={active ? 'page' : undefined}
+                      >
                         {item.label}
                       </Link>
                     )}

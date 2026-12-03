@@ -1,5 +1,8 @@
+import { Suspense, useEffect } from 'react'
 import { Navigate, Outlet } from 'react-router'
 import { SocketProvider } from '@/components/socket/SocketProvider'
+import { PageLoader } from '@/components/ui/page-loader'
+import { prefetchCoreRoutesOnIdle } from '@/lib/routePrefetch'
 import { useAuthStore } from '@/stores/authStore'
 import { Footer } from './Footer'
 import { MobileBottomNav } from './MobileBottomNav'
@@ -7,6 +10,13 @@ import { Navbar } from './Navbar'
 
 export function Layout() {
   const { isAuthenticated, user } = useAuthStore()
+
+  useEffect(() => {
+    if (!isAuthenticated || !user?.broker) {
+      return
+    }
+    return prefetchCoreRoutesOnIdle()
+  }, [isAuthenticated, user?.broker])
 
   // AuthSync has already synced Flask session with Zustand store
   // So we just need to check the Zustand store state
@@ -24,7 +34,9 @@ export function Layout() {
       <div className="min-h-screen bg-background flex flex-col">
         <Navbar />
         <main className="container mx-auto px-4 py-6 pb-24 md:pb-6 flex-1">
-          <Outlet />
+          <Suspense fallback={<PageLoader />}>
+            <Outlet />
+          </Suspense>
         </main>
         <Footer className="hidden md:block" />
         <MobileBottomNav />
