@@ -11,12 +11,45 @@ from flask import Blueprint, jsonify, redirect, render_template, request, sessio
 from flask_cors import cross_origin
 
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
+from database.pnl_tracker_db import get_pnl_snapshot, save_pnl_snapshot
+from database.settings_db import get_analyze_mode
+from database.user_db import find_user_by_exact_username
 from services.history_service import get_history
 from services.tradebook_service import get_tradebook
 from utils.logging import get_logger
 from utils.session import check_session_validity
 
 logger = get_logger(__name__)
+
+
+def _get_user_email_and_mode(login_username: str) -> tuple[str, str]:
+    """Return the normalized user email (or username fallback) and trading mode."""
+    user = find_user_by_exact_username(login_username)
+    user_email = user.email if user and getattr(user, "email", None) else login_username
+    mode = "analyze" if get_analyze_mode() else "live"
+    return user_email, mode
+
+
+def _empty_or_saved_pnl_response(user_email: str, mode: str):
+    """Return the last saved PnL snapshot for this user email & mode, or zeros if none."""
+    saved = get_pnl_snapshot(user_email, mode)
+    if saved:
+        return jsonify({"status": "success", "data": saved}), 200
+    return jsonify(
+        {
+            "status": "success",
+            "data": {
+                "current_mtm": 0,
+                "max_mtm": 0,
+                "max_mtm_time": None,
+                "min_mtm": 0,
+                "min_mtm_time": None,
+                "max_drawdown": 0,
+                "pnl_series": [],
+                "drawdown_series": [],
+            },
+        }
+    ), 200
 
 
 def parse_trade_timestamp(timestamp_str, fallback_date=None):
@@ -216,6 +249,7 @@ def get_pnl_data():
 
         # Get auth token from session - same as orders.py
         login_username = session["user"]
+        user_email, trading_mode = _get_user_email_and_mode(login_username)
         auth_token = get_auth_token(login_username)
 
         if auth_token is None:
@@ -292,22 +326,8 @@ def get_pnl_data():
             # Continue without positions data
 
         if not trades and not current_positions:
-            # No trades or positions, return zero PnL
-            return jsonify(
-                {
-                    "status": "success",
-                    "data": {
-                        "current_mtm": 0,
-                        "max_mtm": 0,
-                        "max_mtm_time": None,
-                        "min_mtm": 0,
-                        "min_mtm_time": None,
-                        "max_drawdown": 0,
-                        "pnl_series": [],
-                        "drawdown_series": [],
-                    },
-                }
-            ), 200
+            # No trades or positions today: return last saved snapshot for this email & mode
+            return _empty_or_saved_pnl_response(user_email, trading_mode)
 
         # Process trades to build portfolio MTM
         portfolio_pnl = None
@@ -1006,22 +1026,8 @@ def get_pnl_data():
             portfolio_pnl = portfolio_pnl.ffill().fillna(0)
             portfolio_pnl["Total_PnL"] = portfolio_pnl.sum(axis=1)
         else:
-            # No data at all
-            return jsonify(
-                {
-                    "status": "success",
-                    "data": {
-                        "current_mtm": 0,
-                        "max_mtm": 0,
-                        "max_mtm_time": None,
-                        "min_mtm": 0,
-                        "min_mtm_time": None,
-                        "max_drawdown": 0,
-                        "pnl_series": [],
-                        "drawdown_series": [],
-                    },
-                }
-            ), 200
+            # No data at all: return last saved snapshot for this email & mode
+            return _empty_or_saved_pnl_response(user_email, trading_mode)
 
         # Calculate drawdown
         portfolio_pnl["Peak"] = portfolio_pnl["Total_PnL"].cummax()
@@ -1084,21 +1090,21 @@ def get_pnl_data():
         )
         logger.info(f"PnL series length: {len(pnl_series)}")
 
-        return jsonify(
-            {
-                "status": "success",
-                "data": {
-                    "current_mtm": round(latest_mtm, 2),
-                    "max_mtm": round(max_mtm, 2),
-                    "max_mtm_time": max_mtm_time,
-                    "min_mtm": round(min_mtm, 2),
-                    "min_mtm_time": min_mtm_time,
-                    "max_drawdown": round(max_drawdown, 2),
-                    "pnl_series": pnl_series,
-                    "drawdown_series": drawdown_series,
-                },
-            }
-        ), 200
+        response_data = {
+            "current_mtm": round(latest_mtm, 2),
+            "max_mtm": round(max_mtm, 2),
+            "max_mtm_time": max_mtm_time,
+            "min_mtm": round(min_mtm, 2),
+            "min_mtm_time": min_mtm_time,
+            "max_drawdown": round(max_drawdown, 2),
+            "pnl_series": pnl_series,
+            "drawdown_series": drawdown_series,
+        }
+
+        if pnl_series:
+            save_pnl_snapshot(user_email, trading_mode, response_data)
+
+        return jsonify({"status": "success", "data": response_data}), 200
 
     except Exception as e:
         logger.exception(f"Error calculating intraday PnL: {e}")

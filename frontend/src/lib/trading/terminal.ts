@@ -2693,10 +2693,11 @@ export class TradingTerminal {
       // the lot line under it). Start the canvas indicator legends below both,
       // or they land underneath and their settings / close buttons cannot be
       // seen or clicked.
-      // The corner already holds this terminal's OHLC readout and, below it,
-      // the SELL/qty/BUY panel (44 + 42*0.72 ~= 75). Indicator legend rows have
-      // to start under both or they land on top of the buttons.
-      legendOffset: { top: 80 },
+      // The corner already holds this terminal's OHLC readout and, below it
+      // (when tradable), the SELL/qty/BUY panel (44 + 42*0.72 ~= 75). Quote-only
+      // or synthetic charts have no order bar, so start indicator legends right
+      // beneath the OHLC + status line.
+      legendOffset: { top: this.sym?.quoteOnly || this.sym?.synthetic ? 44 : 80 },
       // Zoom and autoscale snap instead of easing when the system asks for
       // less motion.
       ...chartMotionOptions(),
