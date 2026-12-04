@@ -1125,6 +1125,13 @@
     width: 12px;
     height: 12px;
   }
+  .oa-rail-tab--right {
+    left: auto;
+    right: 0;
+    border-left: 1px solid var(--oa-rail-bd-soft);
+    border-right: 0;
+    border-radius: 6px 0 0 6px;
+  }
   @media (prefers-reduced-motion: reduce) {
     .oa-rail__btn,
     .oa-rail__chev,

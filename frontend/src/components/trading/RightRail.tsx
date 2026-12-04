@@ -133,9 +133,11 @@ function RailGlyph({ icon }: { icon: string | LucideIcon }) {
 interface Props {
   active: PanelId | null
   onSelect(panel: PanelId | null): void
+  folded?: boolean
+  onFold?: () => void
 }
 
-export function RightRail({ active, onSelect }: Props) {
+export function RightRail({ active, onSelect, folded = false, onFold }: Props) {
   /**
    * Where focus goes when a panel closes.
    *
@@ -153,6 +155,8 @@ export function RightRail({ active, onSelect }: Props) {
     // Only reclaim focus if it was lost to the body with the panel.
     if (document.activeElement === document.body) buttonsRef.current[closed]?.focus()
   }, [active])
+
+  if (folded) return null
 
   return (
     <div className="oa-rail border-l pb-1.5">
@@ -187,6 +191,51 @@ export function RightRail({ active, onSelect }: Props) {
           </Tip>
         )
       })}
+
+      {onFold && (
+        <div className="oa-rail__ctl">
+          <div className="oa-rail__sep" aria-hidden="true" />
+          <Tip
+            side="left"
+            tip={{
+              title: 'Hide side panels',
+              sub: 'The chart takes the width. The tab at its lower right brings the panels back.',
+            }}
+          >
+            <div className="oa-rail__slot">
+              <button
+                type="button"
+                aria-label="Hide side panels"
+                onClick={onFold}
+                className={RAIL_BTN}
+              >
+                <ChromeIcon id="chevrons-right" size={RAIL_GLYPH_PX} />
+              </button>
+            </div>
+          </Tip>
+        </div>
+      )}
     </div>
+  )
+}
+
+/**
+ * The tab a folded right rail leaves at the chart's lower right, just above
+ * the time axis, that brings the rail back.
+ */
+export function RightRailTab({ onUnfold, bottom }: { onUnfold(): void; bottom: number }) {
+  return (
+    <Tip side="left" tip={{ title: 'Show side panels' }}>
+      <button
+        type="button"
+        aria-label="Show side panels"
+        className="oa-rail-tab oa-rail-tab--right"
+        style={{ bottom }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={onUnfold}
+      >
+        <ChromeIcon id="chevrons-left" size={12} />
+      </button>
+    </Tip>
   )
 }

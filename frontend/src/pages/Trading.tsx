@@ -72,7 +72,7 @@ import { TradingDock } from '@/components/trading/dock/TradingDock'
 import { GridDividers } from '@/components/trading/GridDividers'
 import { IndicatorTemplates } from '@/components/trading/IndicatorTemplates'
 import { ObjectsPanel } from '@/components/trading/ObjectsPanel'
-import { isPanelId, type PanelId, RightRail } from '@/components/trading/RightRail'
+import { isPanelId, type PanelId, RightRail, RightRailTab } from '@/components/trading/RightRail'
 import { TickBox } from '@/components/trading/TickBox'
 import { Tip } from '@/components/trading/Tip'
 import { TB_BTN, TB_ICON, TB_ON, ToolbarDivider } from '@/components/trading/toolbarStyles'
@@ -151,11 +151,22 @@ const PANEL_KEY = 'oa-trading-panel'
 const ARMED_KEY = 'oa-trading-armed'
 /** The drawing rail folded away ('1') or shown ('0'), beside the rail's last tools. */
 const RAIL_FOLDED_KEY = 'oa-trading-rail-folded'
+/** The right panel rail folded away ('1') or shown ('0'). */
+const RIGHT_RAIL_FOLDED_KEY = 'oa-trading-right-rail-folded'
 
 /** Shown unless the trader folded it: an unreadable key keeps the tools in reach. */
 function readRailShown(): boolean {
   try {
     return localStorage.getItem(RAIL_FOLDED_KEY) !== '1'
+  } catch {
+    return true
+  }
+}
+
+/** Shown unless the trader folded it: an unreadable key keeps the panels in reach. */
+function readRightRailShown(): boolean {
+  try {
+    return localStorage.getItem(RIGHT_RAIL_FOLDED_KEY) !== '1'
   } catch {
     return true
   }
@@ -304,6 +315,7 @@ function TradingWorkspace({ account }: { account: string | null }) {
       ? false
       : readRailShown()
   )
+  const [showRightRail, setShowRightRail] = useState(readRightRailShown)
   useEffect(() => {
     try {
       localStorage.setItem(RAIL_FOLDED_KEY, showRail ? '0' : '1')
@@ -311,6 +323,13 @@ function TradingWorkspace({ account }: { account: string | null }) {
       // Storage refused: the fold holds for this visit.
     }
   }, [showRail])
+  useEffect(() => {
+    try {
+      localStorage.setItem(RIGHT_RAIL_FOLDED_KEY, showRightRail ? '0' : '1')
+    } catch {
+      // Storage refused: the fold holds for this visit.
+    }
+  }, [showRightRail])
   const [stats, setStats] = useState<DrawStats>(NO_DRAW)
   // Undo / delete act on the pane you last drew in; arming a tool hits them all,
   // so whichever pane you click next is the one that gets the shape.
@@ -1615,6 +1634,9 @@ function TradingWorkspace({ account }: { account: string | null }) {
                 {!showRail && !isMobile && (
                   <DrawingRailTab onUnfold={() => setShowRail(true)} bottom={RAIL_TAB_BOTTOM} />
                 )}
+                {!showRightRail && !isMobile && (
+                  <RightRailTab onUnfold={() => setShowRightRail(true)} bottom={RAIL_TAB_BOTTOM} />
+                )}
                 <div
                   className="absolute inset-x-0 top-0"
                   style={{ bottom: isMobile ? 0 : BOTTOM_BAR_PX }}
@@ -1622,10 +1644,7 @@ function TradingWorkspace({ account }: { account: string | null }) {
                   {!workspace.current && (
                     <div
                       key="unnamed"
-                      className={cn(
-                        'grid h-full min-h-0',
-                        isMobile ? 'gap-0 p-0' : 'gap-2 p-2'
-                      )}
+                      className={cn('grid h-full min-h-0', isMobile ? 'gap-0 p-0' : 'gap-2 p-2')}
                       style={{
                         gridTemplateColumns: sizedLayout.cols,
                         gridTemplateRows: sizedLayout.rows,
@@ -1912,7 +1931,14 @@ function TradingWorkspace({ account }: { account: string | null }) {
             </div>
           )}
 
-          {!isMobile && apiKey && wsUrl && <RightRail active={panel} onSelect={setPanel} />}
+          {!isMobile && apiKey && wsUrl && (
+            <RightRail
+              active={panel}
+              onSelect={setPanel}
+              folded={!showRightRail}
+              onFold={() => setShowRightRail(false)}
+            />
+          )}
         </main>
 
         {/* The bottom dock: orders, positions and trades across every symbol.
