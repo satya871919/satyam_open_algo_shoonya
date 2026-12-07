@@ -48,6 +48,7 @@ export const navItems: NavItem[] = [
   { href: '/tradebook', label: 'Tradebook', icon: FileText, collapseBelow: 'lg' },
   { href: '/positions', label: 'Positions', icon: TrendingUp },
   { href: '/trading', label: 'Trading', icon: CandlestickChart, collapseBelow: 'lg' },
+  { href: '/market-lab', label: 'Market Lab', icon: FlaskConical, collapseBelow: 'lg' },
   { href: '/platforms', label: 'Platforms', icon: Layers, collapseBelow: 'xl' },
   { href: '/strategy', label: 'Strategies', icon: Boxes, collapseBelow: 'xl' },
   { href: '/logs', label: 'Logs', icon: FileBarChart, collapseBelow: 'xl' },

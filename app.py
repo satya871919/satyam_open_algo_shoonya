@@ -64,6 +64,7 @@ from blueprints.latency import latency_bp
 from blueprints.leverage import leverage_bp
 from blueprints.log import log_bp
 from blueprints.logging import logging_bp
+from blueprints.market_lab import market_lab_bp
 from blueprints.master_contract_status import master_contract_status_bp
 from blueprints.oiprofile import oiprofile_bp
 from blueprints.oitracker import oitracker_bp
@@ -310,6 +311,7 @@ def create_app():
     app.register_blueprint(system_permissions_bp)
     app.register_blueprint(strategy_portfolio_bp)
     app.register_blueprint(postback_bp)
+    app.register_blueprint(market_lab_bp)
 
     # Remote MCP (HTTP + OAuth) — opt-in via MCP_HTTP_ENABLED
     if os.getenv("MCP_HTTP_ENABLED", "False").lower() == "true":

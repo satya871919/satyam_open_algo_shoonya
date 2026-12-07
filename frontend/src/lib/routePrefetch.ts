@@ -19,6 +19,7 @@ const routeLoaders: Record<string, () => Promise<unknown>> = {
   '/analyzer': () => import('@/pages/Analyzer'),
   '/pnl-tracker': () => import('@/pages/PnLTracker'),
   '/platforms': () => import('@/pages/Platforms'),
+  '/market-lab': () => import('@/pages/MarketLab'),
   '/tradingview': () => import('@/pages/TradingView'),
   '/apikey': () => import('@/pages/ApiKey'),
   '/profile': () => import('@/pages/Profile'),

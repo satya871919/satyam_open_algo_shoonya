@@ -1,0 +1,296 @@
+/* Dark mode overrides for Market Lab when OpenAlgo is in dark mode */
+html.dark {
+  --bg: #09090b;
+  --card: #111116;
+  --ink: #f4f4f5;
+  --ink2: #d4d4d8;
+  --muted: #9ca3af;
+  --line: #27272a;
+  --up: #34d399;
+  --upbg: rgba(16, 185, 129, 0.14);
+  --upmid: rgba(16, 185, 129, 0.35);
+  --down: #fb7185;
+  --downbg: rgba(244, 63, 94, 0.14);
+  --downmid: rgba(244, 63, 94, 0.35);
+  --blue: #60a5fa;
+  --gold: #fbbf24;
+  color-scheme: dark;
+}
+
+html.dark body {
+  background: var(--bg) !important;
+  color: var(--ink) !important;
+}
+
+/* Controls, buttons, inputs, selects */
+html.dark header a,
+html.dark button,
+html.dark .mbtn,
+html.dark .tf,
+html.dark .lay,
+html.dark .btn,
+html.dark .close,
+html.dark .pill,
+html.dark .seg,
+html.dark select,
+html.dark input,
+html.dark .tctl select,
+html.dark #mx {
+  background: #18181f !important;
+  color: var(--ink) !important;
+  border-color: var(--line) !important;
+}
+
+html.dark .seg button {
+  background: transparent !important;
+  color: var(--muted) !important;
+}
+html.dark .seg button:hover {
+  background: #22222b !important;
+  color: var(--ink) !important;
+}
+html.dark .seg button.on,
+html.dark button.on,
+html.dark .mbtn.on,
+html.dark .tf.on,
+html.dark .lay.on,
+html.dark .btn.on {
+  background: rgba(59, 130, 246, 0.22) !important;
+  color: #93c5fd !important;
+  border-color: rgba(59, 130, 246, 0.45) !important;
+}
+
+html.dark .btn,
+html.dark .replay button {
+  background: #2563eb !important;
+  color: #fff !important;
+  border-color: #2563eb !important;
+}
+
+/* Cards, panels, modals, tooltips */
+html.dark .icard,
+html.dark .icard .foot,
+html.dark .card,
+html.dark .main,
+html.dark .side,
+html.dark .box,
+html.dark #box,
+html.dark #mbox,
+html.dark .rp,
+html.dark .rp-card,
+html.dark .lv,
+html.dark #tpanel,
+html.dark #mlv,
+html.dark .find,
+html.dark .f,
+html.dark .scard,
+html.dark .fcard,
+html.dark .replay,
+html.dark .peer,
+html.dark .badge,
+html.dark #results,
+html.dark #tip,
+html.dark .tipc {
+  background: #111116 !important;
+  color: var(--ink) !important;
+  border-color: var(--line) !important;
+}
+
+html.dark .loading {
+  background: rgba(9, 9, 11, 0.72) !important;
+  color: var(--muted) !important;
+}
+
+/* Smart Money index cards & stock tiles (fix white boxes with white text!) */
+html.dark .icard .lab {
+  background: rgba(17, 17, 22, 0.92) !important;
+  color: var(--ink) !important;
+}
+html.dark .icard .foot {
+  border-top-color: var(--line) !important;
+}
+html.dark .tile {
+  background: rgba(16, 185, 129, 0.12) !important;
+  border-color: rgba(16, 185, 129, 0.32) !important;
+}
+html.dark .tile.bear {
+  background: rgba(244, 63, 94, 0.12) !important;
+  border-color: rgba(244, 63, 94, 0.32) !important;
+}
+html.dark .tile .lab {
+  background: rgba(17, 17, 22, 0.92) !important;
+  color: var(--ink) !important;
+}
+html.dark .tile .rk {
+  background: #18181f !important;
+  color: var(--ink) !important;
+  border-color: var(--line) !important;
+}
+html.dark .tile .px,
+html.dark .icard .px {
+  background: #f4f4f5 !important;
+  color: #09090b !important;
+}
+html.dark .tile.big .det {
+  background: rgba(17, 17, 22, 0.94) !important;
+  color: var(--ink) !important;
+}
+html.dark .tile.big .logo {
+  background: #18181f !important;
+  color: var(--ink) !important;
+  border-color: var(--line) !important;
+}
+
+html.dark .chip {
+  background: #16161d !important;
+  color: var(--ink) !important;
+  border-color: var(--line) !important;
+}
+html.dark .chip.up {
+  background: rgba(16, 185, 129, 0.12) !important;
+  border-color: rgba(16, 185, 129, 0.3) !important;
+}
+html.dark .chip.down {
+  background: rgba(244, 63, 94, 0.12) !important;
+  border-color: rgba(244, 63, 94, 0.3) !important;
+}
+
+/* Modal & Trade panel */
+html.dark #modal {
+  background: rgba(0, 0, 0, 0.76) !important;
+}
+html.dark #mcw,
+html.dark #mc {
+  background: #111116 !important;
+  border-color: var(--line) !important;
+}
+html.dark .ev {
+  background: #18181f !important;
+  border-color: var(--line) !important;
+  color: var(--ink) !important;
+}
+html.dark #tpanel .ts div {
+  background: #18181f !important;
+  color: var(--muted) !important;
+}
+html.dark #tpanel .ts b {
+  color: var(--ink) !important;
+}
+html.dark #tpanel .st.none {
+  background: #18181f !important;
+  border-color: var(--line) !important;
+  color: var(--ink) !important;
+}
+html.dark #tpanel .st.forming {
+  background: rgba(59, 130, 246, 0.14) !important;
+  border-color: rgba(59, 130, 246, 0.4) !important;
+}
+html.dark #tpanel .st.sig,
+html.dark #tpanel .st.open {
+  background: rgba(16, 185, 129, 0.14) !important;
+  border-color: rgba(16, 185, 129, 0.4) !important;
+}
+html.dark #tpanel .warn {
+  background: rgba(245, 158, 11, 0.14) !important;
+  color: #fbbf24 !important;
+}
+html.dark #tpanel .tr:hover,
+html.dark #results div:hover,
+html.dark .row:hover,
+html.dark .rp-t tr[data-s]:hover,
+html.dark .lb tbody tr:hover,
+html.dark tbody tr:hover {
+  background: #1c1c26 !important;
+}
+
+/* Research Note */
+html.dark .rp-tags span {
+  background: #18181f !important;
+  color: var(--ink2) !important;
+}
+html.dark .rp-tags span.b {
+  background: rgba(59, 130, 246, 0.2) !important;
+  color: #93c5fd !important;
+}
+html.dark .rp-wiki {
+  background: #18181f !important;
+  color: var(--ink2) !important;
+}
+html.dark .rp-kv > div {
+  background: #18181f !important;
+  color: var(--muted) !important;
+}
+html.dark .rp-sb,
+html.dark .prog,
+html.dark .mini,
+html.dark .dist,
+html.dark .pb .bar {
+  background: #27272a !important;
+}
+html.dark .rp-g i {
+  background: #f4f4f5 !important;
+}
+html.dark .rp-rg i {
+  border-color: #111116 !important;
+}
+html.dark .rp-t th,
+html.dark .rp-t td,
+html.dark table th,
+html.dark table td {
+  border-color: var(--line) !important;
+  color: var(--ink) !important;
+}
+html.dark .rp-sw.s {
+  background: rgba(16, 185, 129, 0.12) !important;
+}
+html.dark .rp-sw.s .h { color: #34d399 !important; }
+html.dark .rp-sw.w {
+  background: rgba(244, 63, 94, 0.12) !important;
+}
+html.dark .rp-sw.w .h { color: #fb7185 !important; }
+html.dark .rp-sw.o {
+  background: rgba(59, 130, 246, 0.12) !important;
+}
+html.dark .rp-sw.o .h { color: #60a5fa !important; }
+html.dark .rp-sw.t {
+  background: rgba(245, 158, 11, 0.12) !important;
+}
+html.dark .rp-sw.t .h { color: #fbbf24 !important; }
+
+/* Sector Map tags & pills */
+html.dark .tg.R { background: rgba(59, 130, 246, 0.2) !important; color: #93c5fd !important; }
+html.dark .tg.N { background: #27272a !important; color: #d4d4d8 !important; }
+html.dark .tg.P { background: rgba(245, 158, 11, 0.2) !important; color: #fbbf24 !important; }
+html.dark .chipx { background: #18181f !important; color: var(--ink) !important; border-color: var(--line) !important; }
+
+/* Swing Lab */
+html.dark .verdict {
+  background: rgba(16, 185, 129, 0.12) !important;
+  border-color: rgba(16, 185, 129, 0.35) !important;
+  color: var(--ink) !important;
+}
+html.dark .cmp tbody tr:first-child td {
+  background: rgba(16, 185, 129, 0.1) !important;
+}
+html.dark .why {
+  background: #18181f !important;
+  color: var(--ink2) !important;
+}
+html.dark .lg i.c {
+  background: #27272a !important;
+  border-color: #52525b !important;
+}
+html.dark .mk.on {
+  background: rgba(16, 185, 129, 0.12) !important;
+  border-color: rgba(16, 185, 129, 0.35) !important;
+  color: #6ee7b7 !important;
+}
+html.dark .mk.off {
+  background: rgba(244, 63, 94, 0.12) !important;
+  border-color: rgba(244, 63, 94, 0.35) !important;
+  color: #fda4af !important;
+}
+html.dark .pill.b { background: rgba(59, 130, 246, 0.2) !important; color: #93c5fd !important; }
+html.dark .pill.g { background: rgba(16, 185, 129, 0.2) !important; color: #6ee7b7 !important; }
+html.dark .pill.r { background: rgba(244, 63, 94, 0.2) !important; color: #fda4af !important; }
+html.dark .pill.n { background: #27272a !important; color: var(--muted) !important; }
