@@ -490,7 +490,7 @@ export class OIProfileController {
     }
 
     const inst = chart.indicators().find((i) => i.indicatorId === OI_PROFILE_INDICATOR_ID)
-    const shouldShow = Boolean(inst && inst.visible())
+    const shouldShow = Boolean(inst?.visible())
 
     if (!shouldShow) {
       this.active = false

@@ -4170,11 +4170,14 @@ export class TradingTerminal {
   async indicatorCatalog(): Promise<{ id: string; name: string; category: string }[]> {
     await this.loadIndicators()
     const { registeredIndicators } = await import('openalgo-charts')
-    return registeredIndicators().map((d) => ({
-      id: d.id,
-      name: d.name,
-      category: d.category ?? 'Other',
-    }))
+    const hidden = new Set(['open-interest', 'open-interest-buildup', 'open-interest-change'])
+    return registeredIndicators()
+      .filter((d) => !hidden.has(d.id))
+      .map((d) => ({
+        id: d.id,
+        name: d.name,
+        category: d.category ?? 'Other',
+      }))
   }
 
   private async loadIndicators(): Promise<void> {

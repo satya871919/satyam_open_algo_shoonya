@@ -189,7 +189,7 @@ export function legendHtml(runs: readonly LegendRun[]): string {
         const bits = [
           style ?? '',
           'cursor:pointer',
-          'text-decoration:' + (off ? 'line-through' : 'none'),
+          `text-decoration:${off ? 'line-through' : 'none'}`,
           'text-underline-offset:3px',
           off ? 'opacity:.5' : '',
         ]

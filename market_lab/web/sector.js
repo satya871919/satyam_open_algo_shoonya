@@ -415,8 +415,9 @@ async function mload() {
   if (d.error) { $("mlv").innerHTML = `<div class="down">${esc(d.error)}</div>`; return; }
   MD = d;
   if (!MC) {
-    MC = LightweightCharts.createChart($("mc"), {layout: {attributionLogo: false, background: {color: document.documentElement.classList.contains("dark") ? "#111116" : "#fff"}, textColor: document.documentElement.classList.contains("dark") ? "#a1a1aa" : "#6b7487", fontFamily: "Inter", fontSize: 11}, grid: {vertLines: {color: document.documentElement.classList.contains("dark") ? "#1f1f27" : "#f1f3f6"}, horzLines: {color: document.documentElement.classList.contains("dark") ? "#1f1f27" : "#f1f3f6"}},
-      timeScale: {timeVisible: true, borderColor: "#e1e5ec", rightOffset: 6}, rightPriceScale: {borderColor: "#e1e5ec"}, crosshair: {mode: 0},
+    const isDark = document.documentElement.classList.contains("dark");
+    MC = LightweightCharts.createChart($("mc"), {layout: {attributionLogo: false, background: {color: isDark ? "#111116" : "#fff"}, textColor: isDark ? "#a1a1aa" : "#6b7487", fontFamily: "Inter", fontSize: 11}, grid: {vertLines: {color: isDark ? "#1f1f27" : "#f1f3f6"}, horzLines: {color: isDark ? "#1f1f27" : "#f1f3f6"}},
+      timeScale: {timeVisible: true, borderColor: isDark ? "#27272a" : "#e1e5ec", rightOffset: 6}, rightPriceScale: {borderColor: isDark ? "#27272a" : "#e1e5ec"}, crosshair: {mode: 0},
       localization: {timeFormatter: t => new Date(t * 1000).toLocaleString("en-IN", {timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"})}});
     MS = MC.addCandlestickSeries({upColor: "#22a05a", downColor: "#dc3f54", borderVisible: false, wickUpColor: "#22a05a", wickDownColor: "#dc3f54"});
     MV = MC.addLineSeries({color: "#2563eb", lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false});
@@ -498,18 +499,18 @@ async function tload() {
   if (!MSYM) return;
   tscale(); tbtn(LAY.trades);
   if (!LAY.trades) { TSEQ++; TR = null; tpanel(); tmarks(); return; }
-  const seq = ++TSEQ, sym = MSYM, tf = MTF, idx = isIdx(sym);
+  const seq = ++TSEQ, sym = MSYM, tf = MTF, intraday = tf !== "1d";
   try {
-    if (idx && !TLIST) TLIST = (await (await fetch("/api/market-lab/lab/summary")).json()).list || [];
-    if (!idx && !SLIST) { const s = await (await fetch("/api/market-lab/lab/swing")).json(); SLIST = s.list || []; SEXITS = s.exits || {}; }
-    const list = (idx ? TLIST : SLIST) || [];
+    if (intraday && (!TLIST || !TLIST.length)) TLIST = (await (await fetch("/api/market-lab/lab/summary")).json()).list || [];
+    if (!intraday && (!SLIST || !SLIST.length)) { const s = await (await fetch("/api/market-lab/lab/swing")).json(); SLIST = s.list || []; SEXITS = s.exits || {}; }
+    const list = (intraday ? TLIST : SLIST) || [];
     if (TSTRAT !== "candidate" && !list.includes(TSTRAT)) TSTRAT = "candidate";
-    if (TEXIT && !(idx ? ["rr15", "rr2", "rr3", "trail", "eod"].includes(TEXIT) : SEXITS[TEXIT])) TEXIT = "";
-    tsel(idx);
+    if (TEXIT && !(intraday ? ["rr15", "rr2", "rr3", "trail", "eod"].includes(TEXIT) : SEXITS[TEXIT])) TEXIT = "";
+    tsel(intraday);
     const q = new URLSearchParams({sym, tf, strat: TSTRAT === "candidate" ? "" : TSTRAT, exit: TEXIT});
     const r = await (await fetch("/api/market-lab/lab/trades?" + q)).json();
     if (seq !== TSEQ || sym !== MSYM) return;            // a newer chart was opened meanwhile
-    if (!TR || TR.sym !== r.sym || TR.strat !== r.strat || TR.exit !== r.exit) TT0 = performance.now();
+    if (!TR || TR.sym !== r.sym || TR.tf !== r.tf || TR.strat !== r.strat || TR.exit !== r.exit) TT0 = performance.now();
     TR = r;
   } catch (e) { if (seq === TSEQ) TR = {trades: [], note: "Strategy lab is not answering."}; }
   tpanel(); tmarks();
@@ -609,7 +610,7 @@ function tpanel() {
     return;
   }
   if (!TR || TR.sym !== MSYM) { el.innerHTML = '<div class="tt"><span>TRADES</span></div><div class="muted" style="font-size:11px;margin-top:4px">Loading…</div>'; return; }
-  const head = `<div class="tt"><span>${TR.swing ? "SWING SYSTEM" : "NIFTY INTRADAY"}</span><span>${TR.cost_pct ? "after " + TR.cost_pct + "% costs" : ""}</span></div>`;
+  const head = `<div class="tt"><span>${TR.swing ? "SWING SYSTEM" : ((TR.tf || MTF).toUpperCase() + " INTRADAY")}</span><span>${TR.cost_pct ? "after " + TR.cost_pct + "% costs" : ""}</span></div>`;
   if (TR.note || TR.error) { el.innerHTML = head + `<div class="muted" style="font-size:11px;margin-top:4px">${esc(TR.note || TR.error)}</div>`; return; }
   const s = TR.summary || {}, list = TR.trades.map((t, i) => [t, i]).reverse();
   const tm = t => new Date(t * 1000).toLocaleString("en-IN", TR.swing ? {timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "2-digit"} : {timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"});
@@ -618,8 +619,8 @@ function tpanel() {
     ${TR.swing ? tstate(TR.state) : ""}
     <div class="ts"><div>Trades<b>${s.n || 0}</b></div><div>Win rate<b>${s.win != null ? s.win + "%" : "–"}</b></div><div>Net<b class="${(s.totR || 0) >= 0 ? "up" : "down"}">${(s.totR || 0) > 0 ? "+" : ""}${s.totR || 0}R</b></div>
       ${TR.swing ? `<div>Sum of trades<b class="${(s.pct || 0) >= 0 ? "up" : "down"}">${(s.pct || 0) > 0 ? "+" : ""}${s.pct || 0}%</b></div><div>Avg / trade<b class="${(s.avgR || 0) >= 0 ? "up" : "down"}">${s.avgR != null ? (s.avgR > 0 ? "+" : "") + s.avgR + "R" : "–"}</b></div><div>Avg hold<b>${hold != null ? hold + "d" : "–"}</b></div>` : ""}</div>
-    <div class="tl">${list.map(([t, i]) => `<div class="tr ${t.status !== "CLOSED" ? "live" : ""}" data-i="${i}"><span>${tm(t.t_in)} <b class="${t.side > 0 ? "up" : "down"}">${t.side > 0 ? "LONG" : "SHORT"}</b></span><span>${t.status === "CLOSED" ? `${t.p_in} → ${t.p_out} <b class="${t.R > 0 ? "up" : "down"}">${t.R > 0 ? "+" : ""}${t.R}R${t.pct != null ? ` ${t.pct > 0 ? "+" : ""}${t.pct}%` : ""}</b>` : `<b style="color:#2563eb">${t.status}</b> ${t.p_in} · SL ${t.stop}`}</span></div>`).join("") || '<div class="muted" style="font-size:11px;margin:4px 0">No trades for this strategy in the history.</div>'}</div>
-    ${TR.swing ? `<div class="warn" style="background:#e8f6ee;color:#17603a">Backtest of fixed rules on your own data, after delivery costs. Past results do not predict future returns. Not a recommendation: decide for yourself.</div>` : `<div class="warn">Nifty intraday: paper trading only. It was about break-even over 3 years after costs.</div>`}`;
+    <div class="tl">${list.map(([t, i]) => `<div class="tr ${t.status !== "CLOSED" ? "live" : ""}" data-i="${i}"><span>${tm(t.t_in)} <b class="${t.side > 0 ? "up" : "down"}">${t.side > 0 ? "LONG" : "SHORT"}</b>${t.reason && t.status === "CLOSED" ? ` <span class="muted" style="font-size:10px">· ${esc(t.reason)}</span>` : ""}</span><span>${t.status === "CLOSED" ? `${t.p_in} → ${t.p_out} <b class="${t.R > 0 ? "up" : "down"}">${t.R > 0 ? "+" : ""}${t.R}R${t.pct != null ? ` ${t.pct > 0 ? "+" : ""}${t.pct}%` : ""}</b>` : `<b style="color:#2563eb">${t.status}</b> ${t.p_in} · SL ${t.stop}`}</span></div>`).join("") || '<div class="muted" style="font-size:11px;margin:4px 0">No trades for this strategy in the history.</div>'}</div>
+    ${TR.swing ? `<div class="warn" style="background:#e8f6ee;color:#17603a">Backtest of fixed rules on your own data, after delivery costs. Past results do not predict future returns. Not a recommendation: decide for yourself.</div>` : `<div class="warn">${esc((TR.tf || MTF).toUpperCase())} intraday backtest on ${esc(MSYM)} after costs. Past results do not predict future returns.</div>`}`;
   el.querySelectorAll(".tr").forEach(r => {
     const t = TR.trades[+r.dataset.i];
     if (MD && MD.candles.length && t.t_in < MD.candles[0].time) { r.style.opacity = .55; r.title = "Older than this chart's history"; }
@@ -734,7 +735,9 @@ window.go = go;     // links in the panels call it from their HTML
     if (typeof MC !== "undefined" && MC && typeof MC.applyOptions === "function") {
       MC.applyOptions({
         layout: { attributionLogo: false, background: { color: dark ? "#111116" : "#fff" }, textColor: dark ? "#a1a1aa" : "#6b7487" },
-        grid: { vertLines: { color: dark ? "#1f1f27" : "#f1f3f6" }, horzLines: { color: dark ? "#1f1f27" : "#f1f3f6" } }
+        grid: { vertLines: { color: dark ? "#1f1f27" : "#f1f3f6" }, horzLines: { color: dark ? "#1f1f27" : "#f1f3f6" } },
+        timeScale: { borderColor: dark ? "#27272a" : "#e1e5ec" },
+        rightPriceScale: { borderColor: dark ? "#27272a" : "#e1e5ec" }
       });
     }
     if (typeof draw === "function" && typeof D !== "undefined" && D) {
@@ -760,8 +763,9 @@ window.go = go;     // links in the panels call it from their HTML
 (function() {
   function openTerminal() {
     var sym = (typeof MSYM !== "undefined" && MSYM) ? MSYM : "NIFTY";
+    var tf = (typeof MTF !== "undefined" && MTF) ? MTF : null;
     if (window.parent && window.parent !== window) {
-      window.parent.postMessage({ type: "OPEN_IN_SHOONYA_TERMINAL", symbol: sym }, "*");
+      window.parent.postMessage({ type: "OPEN_IN_SHOONYA_TERMINAL", symbol: sym, tf: tf }, "*");
     }
   }
   var btn = document.getElementById("openShoonyaBtn");
@@ -776,3 +780,42 @@ window.addEventListener("message", function(ev) {
     openChart(ev.data.sym);
   }
 });
+
+(function() {
+  var fsBtn = document.getElementById("mfs");
+  var modal = document.getElementById("modal");
+  if (fsBtn && modal) {
+    fsBtn.addEventListener("click", function() {
+      var on = modal.classList.toggle("fs");
+      fsBtn.textContent = on ? "⤡ Normal" : "⤢ Fullscreen";
+      setTimeout(function() {
+        var mcEl = document.getElementById("mc");
+        if (typeof MC !== "undefined" && MC && mcEl) {
+          MC.resize(mcEl.clientWidth, mcEl.clientHeight);
+        }
+        window.dispatchEvent(new Event("resize"));
+      }, 60);
+    });
+  }
+})();
+
+(function() {
+  var cBtn = document.getElementById("mcfs");
+  var modal = document.getElementById("modal");
+  if (cBtn && modal) {
+    cBtn.addEventListener("click", function() {
+      modal.classList.remove("fs");
+      var on = modal.classList.toggle("fs-chart");
+      var fsBtn = document.getElementById("mfs");
+      if (fsBtn) fsBtn.textContent = "⤢ Fullscreen";
+      cBtn.title = on ? "Restore Chart" : "Maximize Chart Only";
+      setTimeout(function() {
+        var mcEl = document.getElementById("mc");
+        if (typeof MC !== "undefined" && MC && mcEl) {
+          MC.resize(mcEl.clientWidth, mcEl.clientHeight);
+        }
+        window.dispatchEvent(new Event("resize"));
+      }, 60);
+    });
+  }
+})();

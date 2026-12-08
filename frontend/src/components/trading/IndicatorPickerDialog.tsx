@@ -44,6 +44,11 @@ interface Props {
 const FAV_KEY = 'oa-trading-fav-indicators'
 const RECENT_KEY = 'oa-trading-recent-indicators'
 const RECENT_MAX = 8
+const HIDDEN_INDICATOR_IDS = new Set([
+  'open-interest',
+  'open-interest-buildup',
+  'open-interest-change',
+])
 
 function readIds(key: string): string[] {
   try {
@@ -114,7 +119,15 @@ export function IndicatorPickerDialog({
    * that has to keep working, and it is already the pair that opens the source
    * from the legend.
    */
-  const mine = useMemo(() => catalog.filter((d) => fileForScriptId(d.id) !== null), [catalog])
+  const visibleCatalog = useMemo(
+    () => catalog.filter((d) => !HIDDEN_INDICATOR_IDS.has(d.id)),
+    [catalog]
+  )
+
+  const mine = useMemo(
+    () => visibleCatalog.filter((d) => fileForScriptId(d.id) !== null),
+    [visibleCatalog]
+  )
   const mineIds = useMemo(() => new Set(mine.map((d) => d.id)), [mine])
 
   /**
@@ -126,14 +139,14 @@ export function IndicatorPickerDialog({
    */
   const categories = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const d of catalog) {
+    for (const d of visibleCatalog) {
       if (mineIds.has(d.id)) continue
       counts.set(d.category, (counts.get(d.category) ?? 0) + 1)
     }
     return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-  }, [catalog, mineIds])
+  }, [visibleCatalog, mineIds])
 
-  const byId = useMemo(() => new Map(catalog.map((d) => [d.id, d])), [catalog])
+  const byId = useMemo(() => new Map(visibleCatalog.map((d) => [d.id, d])), [visibleCatalog])
   const favSet = useMemo(() => new Set(favourites), [favourites])
 
   /**
@@ -147,11 +160,11 @@ export function IndicatorPickerDialog({
     if (section === 'recent')
       return recent.map((id) => byId.get(id)).filter((d): d is CatalogEntry => !!d)
     if (section === 'mine') return alpha(mine)
-    if (section === 'all') return alpha(catalog)
+    if (section === 'all') return alpha(visibleCatalog)
     // Excluding the trader's own for the same reason the rail does: a library
     // category is what shipped, and theirs is listed above it.
-    return alpha(catalog.filter((d) => d.category === section && !mineIds.has(d.id)))
-  }, [section, catalog, favourites, recent, byId, mine, mineIds])
+    return alpha(visibleCatalog.filter((d) => d.category === section && !mineIds.has(d.id)))
+  }, [section, visibleCatalog, favourites, recent, byId, mine, mineIds])
 
   const filter = query.trim().toLowerCase()
   const shown = useMemo(
@@ -249,7 +262,9 @@ export function IndicatorPickerDialog({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={catalog.length ? `Search ${catalog.length} indicators` : 'Loading…'}
+              placeholder={
+                visibleCatalog.length ? `Search ${visibleCatalog.length} indicators` : 'Loading…'
+              }
               aria-label="Search indicators"
               className="h-8 w-full rounded border bg-background pl-7 pr-2 text-[13px] outline-none transition-colors focus:border-primary"
             />
@@ -266,7 +281,7 @@ export function IndicatorPickerDialog({
             {heading('Yours')}
             {railRow('mine', 'My scripts', mine.length)}
             {heading('Library')}
-            {railRow('all', 'All', catalog.length)}
+            {railRow('all', 'All', visibleCatalog.length)}
             {categories.map(([cat, n]) => railRow(cat, cat, n))}
           </div>
 
@@ -276,7 +291,7 @@ export function IndicatorPickerDialog({
               <ActiveList active={active} onRemove={onRemove} onSettings={onSettings} />
             ) : shown.length === 0 ? (
               <p className="px-2 py-6 text-center text-[13px] text-muted-foreground">
-                {catalog.length === 0
+                {visibleCatalog.length === 0
                   ? 'Loading the indicator library…'
                   : filter
                     ? 'Nothing matches that.'

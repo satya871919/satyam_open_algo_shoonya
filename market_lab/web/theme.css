@@ -41,6 +41,13 @@ html.dark #mx {
   border-color: var(--line) !important;
 }
 
+html.dark .search input {
+  background-color: #18181f !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='none' stroke='%239ca3af' stroke-width='2'%3E%3Ccircle cx='6' cy='6' r='4.5'/%3E%3Cpath d='M9.5 9.5L13 13'/%3E%3C/svg%3E") !important;
+  background-position: 10px 50% !important;
+  background-repeat: no-repeat !important;
+}
+
 html.dark .seg button {
   background: transparent !important;
   color: var(--muted) !important;
@@ -216,6 +223,22 @@ html.dark .rp-wiki {
   background: #18181f !important;
   color: var(--ink2) !important;
 }
+html.dark .rp-sec {
+  border-top-color: var(--line) !important;
+}
+html.dark .rp-sec p,
+html.dark .rp-p,
+html.dark .rp-sr,
+html.dark .rp-name,
+html.dark .rp-ec {
+  color: var(--ink) !important;
+}
+html.dark .rp-card {
+  border-color: var(--line) !important;
+}
+html.dark .rp-ec {
+  border-bottom-color: var(--line) !important;
+}
 html.dark .rp-kv > div {
   background: #18181f !important;
   color: var(--muted) !important;
@@ -294,3 +317,57 @@ html.dark .pill.b { background: rgba(59, 130, 246, 0.2) !important; color: #93c5
 html.dark .pill.g { background: rgba(16, 185, 129, 0.2) !important; color: #6ee7b7 !important; }
 html.dark .pill.r { background: rgba(244, 63, 94, 0.2) !important; color: #fda4af !important; }
 html.dark .pill.n { background: #27272a !important; color: var(--muted) !important; }
+
+/* Fullscreen / Expand chart modal (Light & Dark mode) */
+#modal.fs {
+  padding: 0 !important;
+}
+#modal.fs .box {
+  width: 100vw !important;
+  max-width: 100vw !important;
+  height: 100vh !important;
+  max-height: 100vh !important;
+  border-radius: 0 !important;
+}
+#modal.fs #mcw {
+  height: calc(100vh - 185px) !important;
+}
+#modal.fs #mc {
+  height: 100% !important;
+}
+
+/* Chart-only edge-to-edge fullscreen (corner [ ] button) */
+#modal.fs-chart {
+  padding: 0 !important;
+}
+#modal.fs-chart .box {
+  width: 100vw !important;
+  max-width: 100vw !important;
+  height: 100vh !important;
+  max-height: 100vh !important;
+  border-radius: 0 !important;
+  display: flex;
+  flex-direction: column;
+}
+#modal.fs-chart .mg {
+  grid-template-columns: 1fr !important;
+  flex: 1;
+  min-height: 0;
+}
+#modal.fs-chart .mg > div:first-child {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+#modal.fs-chart .lv,
+#modal.fs-chart #mev,
+#modal.fs-chart #rpt {
+  display: none !important;
+}
+#modal.fs-chart #mcw {
+  flex: 1;
+  height: calc(100vh - 115px) !important;
+}
+#modal.fs-chart #mc {
+  height: 100% !important;
+}

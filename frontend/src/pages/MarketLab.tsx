@@ -5,12 +5,16 @@ import {
   ExternalLink,
   FlaskConical,
   Layers,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   Search,
   Sparkles,
   TrendingUp,
+  X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { registerTransformChartTypes } from 'openalgo-charts/transform'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { OpenAlgoChart } from '@/components/chart/OpenAlgoChart'
 import { Badge } from '@/components/ui/badge'
@@ -79,16 +83,53 @@ interface LabTrade {
   target?: number
   R?: number
   pct?: number
+  side?: number
+  reason?: string
   strat?: string
   status?: string
 }
 
-interface SearchHit {
-  type: 'stock' | 'sector'
-  sym?: string
-  name?: string
-  pct?: number | null
+interface LabTradesSummary {
+  n?: number
+  win?: number | null
+  totR?: number
+  avgR?: number | null
+  pct?: number
 }
+
+type SearchCategory = 'all' | 'index' | 'cash' | 'fno' | 'currency' | 'commodity'
+
+interface SymbolSearchRow {
+  symbol: string
+  name?: string
+  exchange: string
+  instrumenttype?: string
+}
+
+const SEARCH_CATEGORIES: Array<{ id: SearchCategory; label: string; exchange?: string }> = [
+  { id: 'all', label: 'ALL' },
+  { id: 'index', label: 'Index', exchange: 'NSE_INDEX,BSE_INDEX' },
+  { id: 'cash', label: 'Cash', exchange: 'NSE,BSE' },
+  { id: 'fno', label: 'F&O', exchange: 'NFO,BFO' },
+  { id: 'currency', label: 'Currency', exchange: 'CDS,BCD' },
+  { id: 'commodity', label: 'Commodity', exchange: 'MCX,NCDEX' },
+]
+
+function highlightMatch(text: string, query: string) {
+  const q = query.trim()
+  if (!q) return text
+  const idx = text.toUpperCase().indexOf(q.toUpperCase())
+  if (idx === -1) return text
+  return (
+    <>
+      {text.slice(0, idx)}
+      <span className="text-primary font-semibold">{text.slice(idx, idx + q.length)}</span>
+      {text.slice(idx + q.length)}
+    </>
+  )
+}
+
+registerTransformChartTypes()
 
 const INDEX_EXCHANGES: Record<string, string> = {
   NIFTY: 'NSE_INDEX',
@@ -126,18 +167,28 @@ export default function MarketLab() {
   const [activeTab, setActiveTab] = useState<LabTab>('smart')
   const [status, setStatus] = useState<LabStatus | null>(null)
   const [quickSym, setQuickSym] = useState('')
-  const [searchHits, setSearchHits] = useState<SearchHit[]>([])
-  const [searchOpen, setSearchOpen] = useState(false)
+  const [symbolSearchOpen, setSymbolSearchOpen] = useState(false)
+  const [searchCategory, setSearchCategory] = useState<SearchCategory>('all')
+  const [symbolResults, setSymbolResults] = useState<SymbolSearchRow[]>([])
+  const [symbolLoading, setSymbolLoading] = useState(false)
+  const [selectedRowIdx, setSelectedRowIdx] = useState(0)
+  const searchBoxRef = useRef<HTMLDivElement | null>(null)
   const [iframeKey, setIframeKey] = useState(0)
   const [pendingLabSym, setPendingLabSym] = useState<string | null>(null)
 
   // Shoonya chart modal state
   const [chartTarget, setChartTarget] = useState<ChartTarget | null>(null)
+  const [chartType, setChartType] = useState<'candlestick' | 'heikin-ashi'>('candlestick')
+  const [modalExpanded, setModalExpanded] = useState(false)
+  const [modalPos, setModalPos] = useState({ x: 0, y: 0 })
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null)
   const [chartMeta, setChartMeta] = useState<MarketLabChartMeta | null>(null)
   const [detailTab, setDetailTab] = useState<'chart' | 'research' | 'signals'>('chart')
   const [research, setResearch] = useState<ResearchReport | null>(null)
   const [researchLoading, setResearchLoading] = useState(false)
   const [trades, setTrades] = useState<LabTrade[]>([])
+  const [tradesSummary, setTradesSummary] = useState<LabTradesSummary | null>(null)
+  const [tradesStrat, setTradesStrat] = useState<string | null>(null)
   const [tradesNote, setTradesNote] = useState<string | null>(null)
 
   const marketLabFeed = useMemo(
@@ -166,16 +217,19 @@ export default function MarketLab() {
   }, [fetchStatus])
 
   const openShoonyaChart = useCallback(
-    (rawSym: string, tf?: string | null, strat?: string | null) => {
+    (rawSym: string, tf?: string | null, strat?: string | null, explicitExchange?: string | null) => {
       const symbol = rawSym.trim().toUpperCase()
       if (!symbol) return
-      const exchange = resolveExchange(symbol)
-      const defaultTf = exchange === 'NSE' ? tf || '1d' : tf || '5m'
+      const exchange = explicitExchange?.trim().toUpperCase() || resolveExchange(symbol)
+      const defaultTf = exchange === 'NSE' || exchange === 'BSE' ? tf || '1d' : tf || '5m'
       setChartMeta(null)
       setResearch(null)
       setTrades([])
+      setTradesSummary(null)
+      setTradesStrat(null)
       setTradesNote(null)
       setDetailTab('chart')
+      setModalPos({ x: 0, y: 0 })
       setChartTarget({
         symbol,
         exchange,
@@ -230,64 +284,145 @@ export default function MarketLab() {
       .then((r) => r.json())
       .then((d) => {
         setTrades(Array.isArray(d.trades) ? d.trades : [])
+        setTradesSummary(d.summary || null)
+        setTradesStrat(d.strat || null)
         setTradesNote(d.note || null)
       })
       .catch(() => {
         setTrades([])
+        setTradesSummary(null)
       })
   }, [chartTarget])
 
   useEffect(() => {
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setSymbolSearchOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDocMouseDown)
+    return () => document.removeEventListener('mousedown', onDocMouseDown)
+  }, [])
+
+  useEffect(() => {
+    if (!symbolSearchOpen) return
     const q = quickSym.trim()
-    if (q.length < 2) {
-      setSearchHits([])
-      setSearchOpen(false)
+    const cat = SEARCH_CATEGORIES.find((c) => c.id === searchCategory)
+    if (!q && !cat?.exchange) {
+      setSymbolResults([])
+      setSymbolLoading(false)
       return
     }
+    const ctrl = new AbortController()
+    setSymbolLoading(true)
     const timer = window.setTimeout(async () => {
       try {
-        const res = await fetch(`/api/market-lab/search?q=${encodeURIComponent(q)}`, {
+        const params = new URLSearchParams()
+        if (q) params.set('q', q)
+        if (cat?.exchange) params.set('exchange', cat.exchange)
+        const res = await fetch(`/search/api/search?${params.toString()}`, {
           credentials: 'include',
+          headers: { Accept: 'application/json' },
+          signal: ctrl.signal,
         })
         if (res.ok) {
-          const rows: SearchHit[] = await res.json()
-          const stockHits = rows.filter((r) => r.type === 'stock' && r.sym).slice(0, 8)
-          setSearchHits(stockHits)
-          setSearchOpen(stockHits.length > 0)
+          const data = await res.json()
+          const rows: SymbolSearchRow[] = Array.isArray(data?.results) ? data.results : []
+          setSymbolResults(rows.slice(0, 40))
+          setSelectedRowIdx(0)
+        } else {
+          setSymbolResults([])
         }
       } catch {
-        setSearchHits([])
+        if (!ctrl.signal.aborted) setSymbolResults([])
+      } finally {
+        if (!ctrl.signal.aborted) setSymbolLoading(false)
       }
-    }, 180)
-    return () => window.clearTimeout(timer)
-  }, [quickSym])
-
-  const handleQuickOpen = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const raw = quickSym.trim().toUpperCase()
-    if (!raw) return
-    let target = raw
-    // If user typed a partial name like KOTAK, resolve to the top matching NSE symbol
-    const exactMatch = searchHits.find((h) => h.sym?.toUpperCase() === raw)
-    if (!exactMatch && searchHits.length > 0 && searchHits[0].sym) {
-      target = searchHits[0].sym.toUpperCase()
-    } else if (!exactMatch && !INDEX_EXCHANGES[raw]) {
-      try {
-        const res = await fetch(`/api/market-lab/search?q=${encodeURIComponent(raw)}`, {
-          credentials: 'include',
-        })
-        if (res.ok) {
-          const rows: SearchHit[] = await res.json()
-          const firstStock = rows.find((r) => r.type === 'stock' && r.sym)
-          if (firstStock?.sym) target = firstStock.sym.toUpperCase()
-        }
-      } catch {
-        // Use raw input if search fails
-      }
+    }, 140)
+    return () => {
+      ctrl.abort()
+      window.clearTimeout(timer)
     }
-    setSearchOpen(false)
-    openShoonyaChart(target)
-    setQuickSym('')
+  }, [symbolSearchOpen, quickSym, searchCategory])
+
+  const selectSymbolRow = useCallback(
+    (row: SymbolSearchRow) => {
+      setSymbolSearchOpen(false)
+      setQuickSym('')
+      openShoonyaChart(row.symbol, undefined, undefined, row.exchange)
+    },
+    [openShoonyaChart]
+  )
+
+  const handleQuickOpen = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (symbolResults[selectedRowIdx]) {
+      selectSymbolRow(symbolResults[selectedRowIdx])
+    } else if (quickSym.trim()) {
+      setSymbolSearchOpen(false)
+      openShoonyaChart(quickSym.trim())
+      setQuickSym('')
+    } else {
+      setSymbolSearchOpen(true)
+    }
+  }
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!dragRef.current) return
+      setModalPos({
+        x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
+        y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
+      })
+    }
+    const onUp = () => {
+      dragRef.current = null
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!chartTarget) return
+    const filterMenu = (menu: Element) => {
+      menu.querySelectorAll('.oac-head').forEach((el) => el.remove())
+      menu.querySelectorAll('.oac-menu__row').forEach((row) => {
+        const label = (row.textContent || '').trim()
+        if (label !== 'Candles' && label !== 'Heikin Ashi') {
+          row.remove()
+        }
+      })
+    }
+    const observer = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (!(node instanceof Element)) continue
+          if (node.matches('.oac-menu[aria-label="Chart type"]')) {
+            filterMenu(node)
+          }
+          node.querySelectorAll('.oac-menu[aria-label="Chart type"]').forEach(filterMenu)
+        }
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [chartTarget])
+
+  const onHeaderMouseDown = (e: React.MouseEvent) => {
+    if (modalExpanded) return
+    const target = e.target as HTMLElement
+    if (target.closest('button, a, input, select')) return
+    e.preventDefault()
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: modalPos.x,
+      origY: modalPos.y,
+    }
   }
 
   const shoonyaConnected = Boolean(status?.shoonya?.connected)
@@ -303,7 +438,7 @@ export default function MarketLab() {
   return (
     <div className="flex flex-col h-[calc(100vh-3.5rem)] bg-background">
       {/* Reliable Market Lab Header Bar */}
-      <div className="border-b bg-card/80 backdrop-blur px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div className="relative z-30 border-b bg-card/80 backdrop-blur px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Link
             to="/dashboard"
@@ -368,57 +503,132 @@ export default function MarketLab() {
 
         {/* Quick Shoonya Chart Search & Actions */}
         <div className="flex items-center gap-2">
-          <form onSubmit={handleQuickOpen} className="flex items-center gap-1.5 relative">
-            <div className="relative">
-              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <Input
-                value={quickSym}
-                onChange={(e) => setQuickSym(e.target.value)}
-                onFocus={() => searchHits.length > 0 && setSearchOpen(true)}
-                onBlur={() => window.setTimeout(() => setSearchOpen(false), 180)}
-                placeholder="Open Shoonya chart (e.g. RELIANCE)"
-                className="h-8 w-48 sm:w-56 pl-8 text-xs"
-              />
-              {searchOpen && searchHits.length > 0 && (
-                <div className="absolute left-0 top-full mt-1 w-72 rounded-md border bg-popover text-popover-foreground shadow-lg z-50 overflow-hidden">
-                  {searchHits.map((hit) => (
-                    <button
-                      key={hit.sym}
-                      type="button"
-                      onMouseDown={(ev) => {
-                        ev.preventDefault()
-                        if (hit.sym) {
-                          setSearchOpen(false)
-                          setQuickSym('')
-                          openShoonyaChart(hit.sym)
-                        }
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-muted flex items-center justify-between gap-2"
-                    >
-                      <span className="font-medium truncate">
-                        {hit.sym}{' '}
-                        <span className="text-muted-foreground font-normal">{hit.name}</span>
-                      </span>
-                      {hit.pct != null && (
-                        <span
-                          className={cn(
-                            'font-mono shrink-0',
-                            hit.pct >= 0 ? 'text-emerald-500' : 'text-rose-500'
-                          )}
-                        >
-                          {hit.pct >= 0 ? '+' : ''}
-                          {hit.pct}%
-                        </span>
-                      )}
-                    </button>
-                  ))}
+          <div ref={searchBoxRef} className="relative">
+            <form onSubmit={handleQuickOpen} className="flex items-center gap-1.5">
+              <div className="relative">
+                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Input
+                  value={quickSym}
+                  onFocus={() => setSymbolSearchOpen(true)}
+                  onChange={(e) => {
+                    setQuickSym(e.target.value)
+                    setSymbolSearchOpen(true)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setSymbolSearchOpen(false)
+                    } else if (e.key === 'ArrowDown') {
+                      e.preventDefault()
+                      setSymbolSearchOpen(true)
+                      setSelectedRowIdx((i) => Math.min(i + 1, Math.max(0, symbolResults.length - 1)))
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault()
+                      setSelectedRowIdx((i) => Math.max(i - 1, 0))
+                    } else if (e.key === 'Enter' && symbolSearchOpen && symbolResults[selectedRowIdx]) {
+                      e.preventDefault()
+                      selectSymbolRow(symbolResults[selectedRowIdx])
+                    }
+                  }}
+                  placeholder="Search stock (e.g. KOTAK, RELIANCE)"
+                  className="h-8 w-52 sm:w-64 pl-8 pr-7 text-xs"
+                />
+                {quickSym && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickSym('')
+                      setSymbolResults([])
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    title="Clear search"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              <Button type="submit" size="sm" variant="secondary" className="h-8 text-xs">
+                Chart
+              </Button>
+            </form>
+
+            {symbolSearchOpen && (
+              <div className="absolute -right-10 top-full mt-1.5 w-[440px] max-w-[92vw] rounded-lg border bg-popover text-popover-foreground shadow-2xl z-50 flex flex-col overflow-hidden">
+                <div className="px-3 py-2 border-b flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {SEARCH_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setSearchCategory(cat.id)}
+                        className={cn(
+                          'px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors',
+                          searchCategory === cat.id
+                            ? 'bg-primary text-primary-foreground'
+                            : 'bg-muted/70 text-muted-foreground hover:text-foreground hover:bg-muted'
+                        )}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSymbolSearchOpen(false)}
+                    className="text-muted-foreground hover:text-foreground p-0.5"
+                    title="Close"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-              )}
-            </div>
-            <Button type="submit" size="sm" variant="secondary" className="h-8 text-xs">
-              Chart
-            </Button>
-          </form>
+
+                <div className="px-3 py-1.5 border-b grid grid-cols-12 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                  <div className="col-span-5">Symbol</div>
+                  <div className="col-span-4">Description</div>
+                  <div className="col-span-3 text-right">Exchange</div>
+                </div>
+
+                <div className="max-h-72 overflow-y-auto divide-y divide-border/40">
+                  {symbolLoading ? (
+                    <div className="p-5 text-center text-xs text-muted-foreground">Searching…</div>
+                  ) : symbolResults.length === 0 ? (
+                    <div className="p-5 text-center text-xs text-muted-foreground">
+                      {quickSym.trim()
+                        ? `No symbols found for "${quickSym.trim()}"`
+                        : 'Type a symbol (e.g. KOTAK, RELIANCE) or pick a category.'}
+                    </div>
+                  ) : (
+                    symbolResults.map((row, idx) => (
+                      <button
+                        key={`${row.exchange}:${row.symbol}`}
+                        type="button"
+                        onClick={() => selectSymbolRow(row)}
+                        onMouseEnter={() => setSelectedRowIdx(idx)}
+                        className={cn(
+                          'w-full px-3 py-2 grid grid-cols-12 items-center text-left text-xs transition-colors',
+                          idx === selectedRowIdx ? 'bg-primary/15' : 'hover:bg-muted/50'
+                        )}
+                      >
+                        <div className="col-span-5 font-medium truncate pr-2">
+                          {highlightMatch(row.symbol, quickSym)}
+                        </div>
+                        <div className="col-span-4 text-muted-foreground truncate pr-2 text-[11px]">
+                          {highlightMatch(row.name || row.symbol, quickSym)}
+                        </div>
+                        <div className="col-span-3 text-right flex items-center justify-end gap-1 font-mono">
+                          {row.instrumenttype && (
+                            <span className="text-[10px] text-muted-foreground uppercase">
+                              {row.instrumenttype}
+                            </span>
+                          )}
+                          <span className="font-medium text-[11px]">{row.exchange}</span>
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
 
           {!shoonyaConnected && (
             <Button asChild size="sm" variant="outline" className="h-8 text-xs hidden md:inline-flex">
@@ -464,9 +674,37 @@ export default function MarketLab() {
       </div>
 
       {/* Shoonya Chart + Research + Signals Modal (replaces TradingView modal) */}
-      <Dialog open={Boolean(chartTarget)} onOpenChange={(open) => !open && setChartTarget(null)}>
-        <DialogContent className="max-w-6xl w-[95vw] h-[88vh] flex flex-col p-0 gap-0 overflow-hidden">
-          <DialogHeader className="px-4 py-3 border-b flex-row items-center justify-between space-y-0">
+      <Dialog
+        open={Boolean(chartTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setChartTarget(null)
+            setModalExpanded(false)
+            setModalPos({ x: 0, y: 0 })
+          }
+        }}
+      >
+        <DialogContent
+          showCloseButton={false}
+          style={
+            !modalExpanded && (modalPos.x !== 0 || modalPos.y !== 0)
+              ? { transform: `translate(calc(-50% + ${modalPos.x}px), calc(-50% + ${modalPos.y}px))` }
+              : undefined
+          }
+          className={cn(
+            'flex flex-col p-0 gap-0 overflow-hidden',
+            modalExpanded
+              ? 'w-[99vw] h-[96vh] max-w-[99vw] sm:max-w-[99vw] transition-all duration-150'
+              : 'w-[95vw] h-[88vh] max-w-6xl sm:max-w-6xl'
+          )}
+        >
+          <DialogHeader
+            onMouseDown={onHeaderMouseDown}
+            className={cn(
+              'px-4 py-2.5 border-b flex-row flex-wrap items-center justify-between gap-2 space-y-0 select-none',
+              !modalExpanded && 'cursor-grab active:cursor-grabbing'
+            )}
+          >
             <div className="flex items-center gap-3 flex-wrap">
               <DialogTitle className="text-base font-semibold flex items-center gap-2">
                 <BarChart3 className="h-4 w-4 text-primary" />
@@ -499,7 +737,7 @@ export default function MarketLab() {
               )}
             </div>
 
-            <div className="flex items-center gap-2 pr-6">
+            <div className="flex items-center flex-wrap gap-2">
               {/* Timeframe Switcher */}
               <div className="flex items-center rounded-md border bg-muted/40 p-0.5">
                 {INTERVAL_OPTIONS.map((opt) => (
@@ -571,6 +809,7 @@ export default function MarketLab() {
                   onClick={() => {
                     const href = chartHref(chartTarget.symbol, chartTarget.exchange)
                     setChartTarget(null)
+                    setModalExpanded(false)
                     navigate(href)
                   }}
                 >
@@ -578,6 +817,35 @@ export default function MarketLab() {
                   Open in Shoonya Terminal
                 </Button>
               )}
+
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                className="h-7 w-7"
+                title={modalExpanded ? 'Restore size' : 'Maximize view'}
+                onClick={() => setModalExpanded((v) => !v)}
+              >
+                {modalExpanded ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </Button>
+
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                className="h-7 w-7"
+                title="Close"
+                onClick={() => {
+                  setChartTarget(null)
+                  setModalExpanded(false)
+                }}
+              >
+                <X className="h-4 w-4" />
+              </Button>
             </div>
           </DialogHeader>
 
@@ -590,9 +858,10 @@ export default function MarketLab() {
                   exchange={chartTarget.exchange}
                   interval={chartTarget.interval}
                   intervals={['1m', '5m', '15m', '1h', 'D']}
+                  chartType={chartType}
                   persistKey={`market-lab-${chartTarget.symbol}`}
                   topbar
-                  rail
+                  rail={false}
                   statusline
                   indicators
                   volume
@@ -600,12 +869,56 @@ export default function MarketLab() {
                   onIntervalChange={(iv) =>
                     setChartTarget((prev) => (prev ? { ...prev, interval: iv } : prev))
                   }
+                  onChartTypeChange={(ct) => {
+                    if (ct === 'candlestick' || ct === 'heikin-ashi') setChartType(ct)
+                  }}
                 />
               </div>
             )}
 
             {detailTab === 'signals' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                {tradesSummary && (
+                  <Card className="p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-2">
+                      <Badge variant="outline" className="font-mono text-[11px]">
+                        {chartTarget?.interval}
+                      </Badge>
+                      <span className="font-medium">
+                        {tradesStrat || (chartTarget?.interval === 'D' ? 'Swing Setup' : 'Intraday Setup')}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 font-mono">
+                      <span>
+                        Trades: <b>{tradesSummary.n ?? trades.length}</b>
+                      </span>
+                      <span>
+                        Win rate:{' '}
+                        <b>{tradesSummary.win != null ? `${tradesSummary.win}%` : '–'}</b>
+                      </span>
+                      <span
+                        className={cn(
+                          (tradesSummary.totR ?? 0) >= 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        )}
+                      >
+                        Net: <b>{(tradesSummary.totR ?? 0) > 0 ? '+' : ''}{tradesSummary.totR ?? 0}R</b>
+                      </span>
+                      {tradesSummary.pct != null && (
+                        <span
+                          className={cn(
+                            tradesSummary.pct >= 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          )}
+                        >
+                          Sum: <b>{tradesSummary.pct > 0 ? '+' : ''}{tradesSummary.pct}%</b>
+                        </span>
+                      )}
+                    </div>
+                  </Card>
+                )}
                 {tradesNote && (
                   <Card className="p-3 text-xs text-muted-foreground">{tradesNote}</Card>
                 )}
@@ -615,14 +928,29 @@ export default function MarketLab() {
                   </Card>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {trades.slice(0, 30).map((t, idx) => (
+                    {trades.slice().reverse().slice(0, 30).map((t, idx) => (
                       <Card key={idx} className="p-3 text-xs space-y-1.5">
-                        <div className="flex items-center justify-between font-medium">
-                          <span>{t.strat || 'Swing Setup'}</span>
+                        <div className="flex items-center justify-between gap-2 font-medium">
+                          <div className="flex items-center gap-1.5 truncate">
+                            <span className="truncate">{t.strat || tradesStrat || 'Setup'}</span>
+                            {t.side != null && (
+                              <Badge
+                                variant="secondary"
+                                className={cn(
+                                  'text-[10px] px-1 py-0',
+                                  t.side > 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                )}
+                              >
+                                {t.side > 0 ? 'LONG' : 'SHORT'}
+                              </Badge>
+                            )}
+                          </div>
                           {t.pct != null && (
                             <span
                               className={cn(
-                                'font-mono',
+                                'font-mono shrink-0',
                                 t.pct >= 0
                                   ? 'text-emerald-600 dark:text-emerald-400'
                                   : 'text-rose-600 dark:text-rose-400'
@@ -633,18 +961,29 @@ export default function MarketLab() {
                             </span>
                           )}
                         </div>
-                        <div className="text-muted-foreground flex justify-between">
+                        <div className="text-muted-foreground flex flex-wrap gap-x-3 gap-y-0.5 justify-between">
                           <span>Entry: ₹{t.p_in}</span>
+                          {t.p_out != null && <span>Exit: ₹{t.p_out}</span>}
                           {t.stop != null && <span>SL: ₹{t.stop}</span>}
                           {t.target != null && <span>Target: ₹{t.target}</span>}
                         </div>
-                        <div className="text-[11px] text-muted-foreground">
-                          {new Date(t.t_in * 1000).toLocaleDateString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric',
-                          })}
-                          {t.R != null ? ` · ${t.R >= 0 ? '+' : ''}${t.R}R` : ''}
+                        <div className="text-[11px] text-muted-foreground flex items-center justify-between gap-2">
+                          <span>
+                            {new Date(t.t_in * 1000).toLocaleString('en-IN', {
+                              timeZone: 'Asia/Kolkata',
+                              day: '2-digit',
+                              month: 'short',
+                              ...(chartTarget?.interval === 'D'
+                                ? { year: 'numeric' }
+                                : { hour: '2-digit', minute: '2-digit' }),
+                            })}
+                            {t.R != null ? ` · ${t.R >= 0 ? '+' : ''}${t.R}R` : ''}
+                          </span>
+                          {t.reason && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted">
+                              {t.reason}
+                            </span>
+                          )}
                         </div>
                       </Card>
                     ))}

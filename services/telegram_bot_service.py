@@ -7,7 +7,12 @@ import importlib.util
 import logging
 import os
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from openalgo import api as openalgo_api
+    from telegram import Update
+    from telegram.ext import ContextTypes
 
 from utils.runtime import is_monkey_patched as _is_monkey_patched
 from utils.runtime import original as _original_module

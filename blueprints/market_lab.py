@@ -748,11 +748,13 @@ def api_lab_trades():
     trend = request.args.get("trend") or None
     exit_mode = request.args.get("exit") or None
     try:
-        if sym not in LV.B.INDICES:
-            return _json_resp(SW.trades_for(sym, strat, exit_mode))
         if tf == "1d":
+            if sym not in LV.B.INDICES:
+                return _json_resp(SW.trades_for(sym, strat, exit_mode))
             return _json_resp({"trades": [], "note": "Index: the intraday system runs on the 5m chart."})
-        return _json_resp(LV.chart_trades(sym, tf, strat, trend, exit_mode))
+        intraday_strat = strat if strat in LV.STRATEGIES else None
+        intraday_exit = exit_mode if exit_mode in LV.EXITS else None
+        return _json_resp(LV.chart_trades(sym, tf, intraday_strat, trend, intraday_exit))
     except Exception as exc:
         logger.warning("api_lab_trades error for %s (%s): %s", sym, tf, exc)
         return _json_resp({"trades": [], "note": f"Could not load trades: {exc}"})
@@ -769,7 +771,7 @@ def api_lab_summary():
     p = M.DATA / "lab_summary.json"
     if p.exists():
         return _json_resp({**json.loads(p.read_text()), "list": list(STRATEGIES)})
-    return _json_resp({"error": "run python -m market_lab.lab.report"})
+    return _json_resp({"list": list(STRATEGIES), "error": "run python -m market_lab.lab.report"})
 
 
 @market_lab_bp.route("/api/market-lab/lab/journal", methods=["GET"])

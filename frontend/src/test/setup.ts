@@ -78,3 +78,43 @@ Object.assign(navigator, {
     readText: vi.fn().mockImplementation(() => Promise.resolve('')),
   },
 })
+
+// Node 25+ exposes a global `localStorage` getter that evaluates to `undefined`
+// unless `--localstorage-file` is passed, which breaks jsdom/zustand tests.
+if (typeof window.localStorage === 'undefined' || typeof globalThis.localStorage === 'undefined') {
+  const store = new Map<string, string>()
+  const proto = typeof Storage !== 'undefined' ? Storage.prototype : Object.prototype
+  const memoryStorage = Object.create(proto, {
+    length: {
+      configurable: true,
+      get: () => store.size,
+    },
+    clear: {
+      configurable: true,
+      writable: true,
+      value: () => store.clear(),
+    },
+    getItem: {
+      configurable: true,
+      writable: true,
+      value: (key: string) => store.get(String(key)) ?? null,
+    },
+    key: {
+      configurable: true,
+      writable: true,
+      value: (index: number) => Array.from(store.keys())[index] ?? null,
+    },
+    removeItem: {
+      configurable: true,
+      writable: true,
+      value: (key: string) => store.delete(String(key)),
+    },
+    setItem: {
+      configurable: true,
+      writable: true,
+      value: (key: string, value: string) => store.set(String(key), String(value)),
+    },
+  }) as Storage
+  Object.defineProperty(window, 'localStorage', { configurable: true, writable: true, value: memoryStorage })
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: memoryStorage })
+}

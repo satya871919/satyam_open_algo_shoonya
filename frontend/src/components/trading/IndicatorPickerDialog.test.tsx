@@ -193,4 +193,20 @@ describe('the trader\'s own studies', () => {
     await userEvent.type(screen.getByLabelText('Search indicators'), 'supertrend')
     expect(within(list()).getByText('Supertrend')).toBeInTheDocument()
   })
+
+  it('excludes Open Interest, Open Interest Buildup, and Open Interest Change', () => {
+    renderPicker({
+      catalog: [
+        ...CATALOG,
+        { id: 'open-interest', name: 'Open Interest', category: 'Volume' },
+        { id: 'open-interest-buildup', name: 'Open Interest Buildup', category: 'Volume' },
+        { id: 'open-interest-change', name: 'Open Interest Change', category: 'Volume' },
+        { id: 'open-interest-shoonya', name: 'Open Interest Shoonya', category: 'Volume' },
+      ],
+    })
+    expect(within(list()).queryByText('Open Interest')).toBeNull()
+    expect(within(list()).queryByText('Open Interest Buildup')).toBeNull()
+    expect(within(list()).queryByText('Open Interest Change')).toBeNull()
+    expect(within(list()).getByText('Open Interest Shoonya')).toBeInTheDocument()
+  })
 })

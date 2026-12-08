@@ -133,7 +133,7 @@ describe('Message rendering controls', () => {
     // region nobody found, so the block read as truncated rather than
     // scrollable. Nothing in the block may constrain its own height.
     const body = Array.from({ length: 80 }, (_, i) => `line_${i} = ${i}`).join('\n')
-    const source = '```python\n' + body + '\n```\n'
+    const source = `\`\`\`python\n${body}\n\`\`\`\n`
     const { container } = render(<Message message={createAgentMessage('assistant', source)} />)
     for (const el of Array.from(container.querySelectorAll<HTMLElement>('*'))) {
       expect(el.style.height).toBe('')

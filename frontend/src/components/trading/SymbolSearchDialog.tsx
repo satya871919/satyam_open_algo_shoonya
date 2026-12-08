@@ -1,6 +1,6 @@
 import { Search } from 'lucide-react'
 import { isPlainSymbol, parseExpression } from 'openalgo-charts/transform'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { SEARCH_INPUT_ATTR } from '@/lib/trading/quickEntry'
@@ -292,11 +292,14 @@ export function SymbolSearchDialog({
    * things a trader types and `NSE:BAJAJ-AUTO` is what this dialog itself
    * writes back into the box.
    */
-  const namesWholeBox = (row: SearchRow): boolean => {
-    const typed = query.trim().toUpperCase()
-    const symbol = String(row.symbol).toUpperCase()
-    return typed === symbol || typed === `${String(row.exchange).toUpperCase()}:${symbol}`
-  }
+  const namesWholeBox = useCallback(
+    (row: SearchRow): boolean => {
+      const typed = query.trim().toUpperCase()
+      const symbol = String(row.symbol).toUpperCase()
+      return typed === symbol || typed === `${String(row.exchange).toUpperCase()}:${symbol}`
+    },
+    [query]
+  )
 
   /**
    * Whether the box is arithmetic or an instrument whose name contains a `-`.
@@ -315,8 +318,7 @@ export function SymbolSearchDialog({
    */
   const expression = useMemo(
     () => mode === 'symbol' && isExpression(query) && !rows.some(namesWholeBox),
-    // biome-ignore lint/correctness/useExhaustiveDependencies: namesWholeBox reads `query`
-    [query, mode, rows]
+    [query, mode, rows, namesWholeBox]
   )
   const { prefix, leg } = useMemo(
     () => (mode === 'comparison' ? { prefix: '', leg: query } : splitLeg(query)),

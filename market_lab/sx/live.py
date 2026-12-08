@@ -31,7 +31,8 @@ def all_indices():
     d = M.get_json("https://www.nseindia.com/api/allIndices")
     out = {}
     for r in d["data"]:
-        f = lambda k: U._f(r.get(k))
+        def f(k, _r=r):
+            return U._f(_r.get(k))
         last, wk = f("last"), f("oneWeekAgoVal")
         out[r["index"]] = {"name": r["index"], "last": last, "pct": f("percentChange"), "chg": f("variation"), "prev": f("previousClose"),
                            "w1": round((last / wk - 1) * 100, 2) if last and wk else None, "m1": f("perChange30d"), "y1": f("perChange365d"),

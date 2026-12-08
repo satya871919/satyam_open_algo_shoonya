@@ -5,7 +5,7 @@ import threading
 import time as time_module
 import uuid
 from collections import deque
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from time import time
 
 import pytz

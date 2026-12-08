@@ -136,7 +136,7 @@ def chart_trades(sym, tf="5m", strat=None, trend=None, exit_mode=None, max_cost_
                     continue
                 tgt = e + EXITS[exit_mode] * r if EXITS[exit_mode] else None
                 out.append({"side": side, "t_in": int(g["ts"][i]) + TFMIN[tf] * 60, "p_in": round(side * e, 2), "stop": round(side * s, 2),
-                            "target": round(side * tgt, 2) if tgt else None, "status": "SIGNAL", "reason": "enter at next open"})
+                            "target": round(side * tgt, 2) if tgt else None, "status": "SIGNAL", "reason": "enter at next open", "strat": strat})
                 continue
             e = g["o"][ie]
             r = e - s
@@ -151,14 +151,18 @@ def chart_trades(sym, tf="5m", strat=None, trend=None, exit_mode=None, max_cost_
             gross = (px - e) / r
             net = gross - cost * abs(e) / r
             live = today_open and why == "15:15 exit"
+            pct_net = (px - e) / abs(e) * 100 - cost * 100
             out.append({"side": side, "t_in": int(g["ts"][ie]), "p_in": round(side * e, 2), "stop": round(side * s, 2),
                         "target": round(side * tgt, 2) if tgt else None, "t_out": int(g["ts"][j]), "p_out": round(side * px, 2),
-                        "R": round(float(net), 2), "gross": round(float(gross), 2), "reason": "open" if live else why,
-                        "status": "OPEN" if live else "CLOSED", "risk_pct": round(r / abs(e) * 100, 2)})
+                        "R": round(float(net), 2), "pct": round(float(pct_net), 2), "gross": round(float(gross), 2),
+                        "reason": "open" if live else why, "status": "OPEN" if live else "CLOSED",
+                        "risk_pct": round(r / abs(e) * 100, 2), "strat": strat})
     out.sort(key=lambda x: x["t_in"])
     closed = [x["R"] for x in out if x["status"] == "CLOSED"]
+    closed_pct = [x["pct"] for x in out if x["status"] == "CLOSED" and x.get("pct") is not None]
     summ = {"n": len(closed), "win": round(100 * np.mean([r > 0 for r in closed]), 1) if closed else None,
-            "avgR": round(float(np.mean(closed)), 3) if closed else None, "totR": round(float(np.sum(closed)), 1) if closed else 0}
+            "avgR": round(float(np.mean(closed)), 3) if closed else None, "totR": round(float(np.sum(closed)), 1) if closed else 0,
+            "pct": round(float(np.sum(closed_pct)), 1) if closed_pct else 0}
     return {"sym": sym, "tf": tf, "strat": strat, "trend": trend, "exit": exit_mode, "candidate": cand,
             "cost_pct": round(cost * 100, 3), "trades": out, "summary": summ}
 
