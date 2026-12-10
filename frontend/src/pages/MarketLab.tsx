@@ -36,7 +36,7 @@ import { chartHref } from '@/lib/trading/chartLink'
 import { cn } from '@/lib/utils'
 import { useThemeStore } from '@/stores/themeStore'
 
-type LabTab = 'smart' | 'sector' | 'lab'
+type LabTab = 'smart' | 'orderflow' | 'sector' | 'lab'
 
 interface ShoonyaStatus {
   connected: boolean
@@ -489,6 +489,10 @@ export default function MarketLab() {
             <TabsTrigger value="smart" className="text-xs gap-1.5 px-3">
               <Activity className="h-3.5 w-3.5" />
               Smart Money
+            </TabsTrigger>
+            <TabsTrigger value="orderflow" className="text-xs gap-1.5 px-3">
+              <BarChart3 className="h-3.5 w-3.5" />
+              Order Flow
             </TabsTrigger>
             <TabsTrigger value="sector" className="text-xs gap-1.5 px-3">
               <Layers className="h-3.5 w-3.5" />

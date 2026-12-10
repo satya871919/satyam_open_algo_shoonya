@@ -33,7 +33,7 @@ if os.environ.get("OPENALGO_MCP_HTTP_BOOT") == "1":
     # users never hit this branch.
     api_key: str | None = None
     host: str | None = None
-    client = None
+    client: Any = None
 else:
     # === Original stdio behavior — preserved verbatim ===
     # Existing Claude Desktop / Cursor / Windsurf integrations launch

@@ -9,6 +9,7 @@ authenticated and falling back to public NSE/Yahoo feeds otherwise.
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 import urllib.parse
@@ -643,8 +644,18 @@ def _tick(syms):
     }
 
 
+def _sanitize_json(obj):
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    return obj
+
+
 def _json_resp(obj, code=200):
-    return Response(json.dumps(obj, default=str), status=code, mimetype="application/json")
+    return Response(json.dumps(_sanitize_json(obj), default=str, allow_nan=False), status=code, mimetype="application/json")
 
 
 # ---------- Routes ----------
@@ -662,7 +673,9 @@ def api_shoonya_status():
 @check_session_validity
 def serve_view(filename: str):
     _ensure_booted()
-    return send_from_directory(str(_WEB_DIR), filename)
+    resp = send_from_directory(str(_WEB_DIR), filename)
+    resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+    return resp
 
 
 @market_lab_bp.route("/api/market-lab/sm/live", methods=["GET"])
@@ -705,6 +718,55 @@ def api_sm_quote():
     except Exception as exc:
         logger.warning("api_sm_quote error for %s: %s", sym, exc)
         return _json_resp({"error": str(exc)}, 404)
+
+
+@market_lab_bp.route("/api/market-lab/sm/orderflow", methods=["GET"])
+@limiter.limit("60/minute")
+@check_session_validity
+def api_sm_orderflow():
+    _ensure_booted()
+    from market_lab.sm import edge_report as ER
+    from market_lab.sm import feed as F
+    from market_lab.sm import orderflow as OF
+
+    try:
+        limit = max(1, min(60, int(request.args.get("limit", "20") or 20)))
+        with F.LOCK:
+            stocks_copy = dict(F.STATE["stocks"])
+        snap = OF.build_snapshot(stocks_copy, limit=limit)
+        ER.record_and_evaluate(snap["tiles"], is_demo=snap["demo"])
+        snap["alerts_enabled"] = ER.alerts_enabled()
+        return _json_resp(snap)
+    except Exception as exc:
+        logger.exception("api_sm_orderflow error: %s", exc)
+        return _json_resp({"error": str(exc)}, 500)
+
+
+@market_lab_bp.route("/api/market-lab/sm/edge-report", methods=["GET"])
+@limiter.limit("60/minute")
+@check_session_validity
+def api_sm_edge_report():
+    _ensure_booted()
+    from market_lab.sm import edge_report as ER
+
+    try:
+        limit = max(1, min(100, int(request.args.get("limit", "30") or 30)))
+        return _json_resp(ER.get_report(limit=limit))
+    except Exception as exc:
+        logger.exception("api_sm_edge_report error: %s", exc)
+        return _json_resp({"error": str(exc)}, 500)
+
+
+@market_lab_bp.route("/api/market-lab/sm/alerts/toggle", methods=["POST"])
+@limiter.limit("30/minute")
+@check_session_validity
+def api_sm_alerts_toggle():
+    _ensure_booted()
+    from market_lab.sm import edge_report as ER
+
+    body = request.get_json(silent=True) or {}
+    enabled = bool(body.get("enabled", not ER.alerts_enabled()))
+    return _json_resp({"alerts_enabled": ER.set_alerts_enabled(enabled)})
 
 
 @market_lab_bp.route("/api/market-lab/research", methods=["GET"])

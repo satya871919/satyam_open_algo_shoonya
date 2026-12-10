@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Order Flow &amp; Order Block Terminal</title>
+<style>
+:root{--bg:#edf0f3;--card:#fff;--ink:#141a26;--muted:#6b7385;--line:#d9dee6;--up:#2f9e5f;--upbg:#e7f5ec;--upmid:#9fd8b5;--down:#d6455d;--downbg:#fbe9ec;--downmid:#f0a9b5;--blue:#3b5bdb;--gold:#b7791f}
+html.dark{--bg:#0d1117;--card:#161b22;--ink:#e6edf3;--muted:#8b949e;--line:#30363d;--up:#3fb950;--upbg:#0f291e;--upmid:#238636;--down:#f85149;--downbg:#2d1215;--downmid:#da3633;--blue:#58a6ff;--gold:#d29922}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}
+main{padding:14px 20px 28px;max-width:1600px;margin:0 auto}
+.topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+.title{display:flex;align-items:center;gap:10px}
+.title h1{margin:0;font-size:17px;font-weight:700}
+.pill{font-size:10.5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--muted)}
+.pill.live{color:var(--up);border-color:var(--upmid);background:var(--upbg)}
+.pill.demo{color:var(--gold);border-color:var(--gold)}
+.controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+button.btn{cursor:pointer;font:inherit;font-size:11px;padding:5px 10px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button.btn.on{background:var(--upbg);border-color:var(--upmid);color:var(--up);font-weight:700}
+.funnel{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:16px}
+.fcard{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.fcard .k{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+.fcard .v{font-size:19px;font-weight:700;margin-top:2px}
+.fcard .sub{font-size:10.5px;color:var(--muted)}
+.up{color:var(--up)}.down{color:var(--down)}
+.sec-head{display:flex;align-items:center;justify-content:space-between;margin:14px 0 8px}
+.sec-head h2{margin:0;font-size:13px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(275px,1fr));gap:10px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;cursor:pointer;transition:transform .12s,border-color .12s}
+.tile:hover{transform:translateY(-1px);border-color:var(--blue)}
+.tile.bull{border-left:3px solid var(--up)}
+.tile.bear{border-left:3px solid var(--down)}
+.t-top{display:flex;justify-content:space-between;align-items:flex-start;gap:6px}
+.t-sym{font-size:14px;font-weight:700}
+.t-sec{font-size:10px;color:var(--muted)}
+.t-px{text-align:right}
+.t-ltp{font-size:13px;font-weight:700}
+.t-pct{font-size:11px;font-weight:600}
+.badges{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
+.badge{font-size:9.5px;font-weight:700;padding:1px 6px;border-radius:4px;border:1px solid var(--line)}
+.badge.IN_ZONE{background:var(--upbg);color:var(--up);border-color:var(--upmid)}
+.badge.RETESTED_HELD{background:rgba(59,91,219,.12);color:var(--blue);border-color:var(--blue)}
+.badge.UNTESTED{color:var(--muted)}
+.sigs{display:flex;gap:4px;margin:6px 0;flex-wrap:wrap}
+.sig{font-size:9.5px;padding:1px 5px;border-radius:3px;border:1px solid var(--line);color:var(--muted)}
+.sig.ok{background:var(--upbg);color:var(--up);border-color:var(--upmid);font-weight:700}
+.sig.bear.ok{background:var(--downbg);color:var(--down);border-color:var(--downmid)}
+.vp{margin-top:6px;border-top:1px solid var(--line);padding-top:6px}
+.vp-row{display:grid;grid-template-columns:52px 1fr;align-items:center;gap:6px;height:11px;font-size:9px}
+.vp-row.poc{font-weight:700;color:var(--gold)}
+.vp-bar{display:flex;height:7px;background:rgba(128,128,128,.12);border-radius:2px;overflow:hidden}
+.vp-buy{background:var(--up);height:100%}
+.vp-sell{background:var(--down);height:100%}
+.t-foot{display:flex;justify-content:space-between;font-size:10px;color:var(--muted);margin-top:6px;padding-top:5px;border-top:1px dashed var(--line)}
+.edge-wrap{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow-x:auto;margin-top:8px}
+table{width:100%;border-collapse:collapse;font-size:11.5px}
+th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{font-size:10px;text-transform:uppercase;color:var(--muted)}
+.empty{padding:18px;text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <div class="topbar">
+    <div class="title">
+      <h1>Order-Flow &amp; Order Block Terminal</h1>
+      <span id="mode-pill" class="pill">Loading…</span>
+    </div>
+    <div class="controls">
+      <button id="alerts-btn" class="btn" type="button">TG/WA Alerts: OFF</button>
+      <button id="refresh-btn" class="btn" type="button">Refresh</button>
+    </div>
+  </div>
+
+  <div id="funnel" class="funnel"></div>
+
+  <div class="sec-head">
+    <h2>Top 20 Confluence Tiles (Volume-at-Price &amp; Order Block)</h2>
+    <span id="tile-meta" class="pill">—</span>
+  </div>
+  <div id="tiles" class="grid"></div>
+
+  <div class="sec-head">
+    <h2>Edge Report (+5m / +15m / +30m / +60m Outcome Tracker)</h2>
+    <span id="edge-meta" class="pill">—</span>
+  </div>
+  <div class="edge-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Time (IST)</th>
+          <th>Symbol</th>
+          <th>Bias</th>
+          <th>Zone</th>
+          <th>Score</th>
+          <th>Entry</th>
+          <th>+5m</th>
+          <th>+15m</th>
+          <th>+30m</th>
+          <th>+60m</th>
+        </tr>
+      </thead>
+      <tbody id="edge-body"></tbody>
+    </table>
+  </div>
+</main>
+<script src="/api/market-lab/view/orderflow.js"></script>
+</body>
+</html>

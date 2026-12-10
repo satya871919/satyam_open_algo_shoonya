@@ -63,6 +63,7 @@ const Trading = lazy(() => import('@/pages/Trading'))
 const Historify = lazy(() => import('@/pages/Historify'))
 const HistorifyCharts = lazy(() => import('@/pages/HistorifyCharts'))
 const MarketLab = lazy(() => import('@/pages/MarketLab'))
+const SpScreener = lazy(() => import('@/pages/SpScreener'))
 
 // Tools & Option Chain
 const Tools = lazy(() => import('@/pages/Tools'))
@@ -312,6 +313,7 @@ function App() {
                 <Route path="/playground" element={<Playground />} />
                 <Route path="/trading" element={<Trading />} />
                 <Route path="/market-lab" element={<MarketLab />} />
+                <Route path="/sp-screener" element={<SpScreener />} />
                 {/* The agent is an application surface, not a document: the
                     thread scrolls inside a fixed viewport with the composer
                     pinned under it, and a conversation sidebar sits beside it.

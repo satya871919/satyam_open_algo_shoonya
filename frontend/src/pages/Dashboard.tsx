@@ -1,4 +1,4 @@
-import { BarChart3, BookOpen, FileText, GraduationCap, Search, Zap } from 'lucide-react'
+import { BarChart3, BookOpen, FileText, Radar, Search, Zap } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { Badge } from '@/components/ui/badge'
@@ -245,15 +245,14 @@ export default function Dashboard() {
       borderColor: 'border-green-500/20 hover:border-green-500/40',
     },
     {
-      href: 'https://github.com/satyam296731-create/satyam-open-algo/tree/sp-trading-branding/docs',
-      label: 'SP Trading Guides',
-      description: 'Explore setup guides, strategies, and API documentation',
-      icon: GraduationCap,
+      href: '/sp-screener',
+      label: 'SP Screener',
+      description: 'Live Heikin-Ashi + ATR stock & option screener',
+      icon: Radar,
       gradient: 'from-blue-500/10 to-blue-500/5 hover:from-blue-500/20 hover:to-blue-500/10',
       iconBg: 'bg-blue-500/20',
       iconColor: 'text-blue-500',
       borderColor: 'border-blue-500/20 hover:border-blue-500/40',
-      external: true,
     },
     {
       href: '/logs/latency',

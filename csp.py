@@ -233,9 +233,10 @@ def apply_csp_middleware(app):
                 if header_type not in response.headers:
                     response.headers[header_type] = csp_header
 
-        # Add other security headers
+        # Add other security headers (respecting headers already set by a route)
         security_headers = get_security_headers()
         for header_name, header_value in security_headers.items():
-            response.headers[header_name] = header_value
+            if header_name not in response.headers:
+                response.headers[header_name] = header_value
 
         return response

@@ -9,7 +9,7 @@ callers fall back seamlessly to Market Lab's public NSE/Yahoo feeds.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pandas as pd
@@ -185,7 +185,7 @@ def fetch_history(sym: str, tf: str = "5m") -> pd.DataFrame | None:
 
     oa_sym, oa_exch = symbol_to_openalgo(sym)
     interval, lookback_days = _TF_MAP.get(tf, ("5m", 30))
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     end_date = now_utc.strftime("%Y-%m-%d")
     start_date = (now_utc - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
 

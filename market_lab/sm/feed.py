@@ -12,7 +12,8 @@ import json
 import threading
 import time
 import urllib.parse
-from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -88,16 +89,20 @@ def spark(symbols):
 
 
 def fetch(ysyms):
-    for i in range(0, len(ysyms), 20):
-        try:
-            GOT.update(spark(ysyms[i:i + 20]))
-            STATE["errors"] = 0
-        except Exception as e:
-            STATE["errors"] += 1
-            if "429" in str(e):
-                STATE["slow_until"] = time.time() + 120      # Yahoo asks us to slow down: do
-                return
-        time.sleep(0.08)
+    chunks = [ysyms[i:i + 20] for i in range(0, len(ysyms), 20)]
+    if not chunks:
+        return
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(spark, ch) for ch in chunks]
+        for fut in as_completed(futs):
+            try:
+                GOT.update(fut.result())
+                STATE["errors"] = 0
+            except Exception as e:
+                STATE["errors"] += 1
+                if "429" in str(e):
+                    STATE["slow_until"] = time.time() + 120      # Yahoo asks us to slow down: do
+                    return
 
 
 def daily_bars(y, rng="3mo"):
@@ -107,21 +112,31 @@ def daily_bars(y, rng="3mo"):
                         index=pd.to_datetime(d["timestamp"], unit="s", utc=True)).dropna(subset=["close"])
 
 
+def _load_one_daily(s, today):
+    try:
+        df = daily_bars(s + ".NS")
+        past = df[[t.tz_convert(M.IST).date() < today for t in df.index]]
+        if len(past) >= 15:
+            rng = (past["high"] - past["low"]) / past["close"] * 100
+            return s, {"pdh": float(past["high"].iloc[-1]), "pdl": float(past["low"].iloc[-1]),
+                       "pdc": float(past["close"].iloc[-1]), "range": float(rng.iloc[-20:].mean())}
+    except Exception:
+        pass
+    return s, None
+
+
 def load_daily(symbols, log=print):
     out, today = {}, M.now_ist().date()
-    for i, s in enumerate(symbols):
-        try:
-            df = daily_bars(s + ".NS")
-            past = df[[t.tz_convert(M.IST).date() < today for t in df.index]]
-            if len(past) >= 15:
-                rng = (past["high"] - past["low"]) / past["close"] * 100
-                out[s] = {"pdh": float(past["high"].iloc[-1]), "pdl": float(past["low"].iloc[-1]),
-                          "pdc": float(past["close"].iloc[-1]), "range": float(rng.iloc[-20:].mean())}
-        except Exception:
-            pass
-        if i % 50 == 0:
-            log(f"daily levels {i}/{len(symbols)}")
-        time.sleep(0.2)
+    done = 0
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = [pool.submit(_load_one_daily, s, today) for s in symbols]
+        for fut in as_completed(futs):
+            sym, val = fut.result()
+            if val is not None:
+                out[sym] = val
+            if done % 50 == 0:
+                log(f"daily levels {done}/{len(symbols)}")
+            done += 1
     return out
 
 
@@ -142,7 +157,7 @@ def path(closes, base):
     if closes is None or not base:
         return []
     m, _ = M.session_minutes(closes.index)
-    return [[int(a), round(float(b), 3)] for a, b in zip(m, (closes.values / base - 1) * 100) if 0 <= a <= 375]
+    return [[int(a), round(float(b), 3)] for a, b in zip(m, (closes.values / base - 1) * 100, strict=True) if 0 <= a <= 375]
 
 
 def _read(df, daily=None):
@@ -157,6 +172,39 @@ def _read(df, daily=None):
             "ob": (r["order_blocks"] or [None])[0], "fvg": (r["fvgs"] or [None])[0], "liq": r["liquidity"],
             "ev": [[int(M.session_minutes(pd.DatetimeIndex([pd.Timestamp(e["time"], unit="s", tz="UTC")]))[0][0]), 1 if e["dir"] == "bull" else -1]
                    for e in r["chart"]["events"] if e["time"] >= int(df.index[0].timestamp())]}
+
+
+def _shoonya_boost(stocks):
+    """Overlay real-time Shoonya multiquotes onto top active F&O stocks when connected."""
+    if not stocks:
+        return
+    try:
+        from market_lab import shoonya_bridge as SB
+
+        auth_token, _, broker = SB.get_session_credentials()
+        if not auth_token or not broker:
+            return
+        top_syms = [
+            r["sym"]
+            for r in sorted(stocks.values(), key=lambda x: -(x.get("value_cr") or 0))[:80]
+        ]
+        quotes = SB.fetch_multiquotes(top_syms)
+        for sym, q in quotes.items():
+            row = stocks.get(sym)
+            if not row or not q.get("ltp"):
+                continue
+            ltp = float(q["ltp"])
+            row["ltp"] = round(ltp, 2)
+            if q.get("pct") is not None:
+                row["pct"] = q["pct"]
+            opn = q.get("open")
+            if opn and float(opn) > 0:
+                fo = (ltp / float(opn) - 1) * 100
+                row["from_open"] = round(fo, 2)
+                dly = STATE["daily"].get(sym)
+                row["disp"] = round(fo / ((dly or {}).get("range") or 2.0), 2)
+    except Exception:
+        pass
 
 
 def cycle(stocks_too, structure):
@@ -201,6 +249,7 @@ def cycle(stocks_too, structure):
             r["rank"], r["side"] = i + 1, "bull"
         for i, r in enumerate(bear):
             r["rank"], r["side"] = i + 1, "bear"
+        _shoonya_boost(stocks)
     else:
         stocks = STATE["stocks"]
     idx = {}
@@ -218,7 +267,7 @@ def cycle(stocks_too, structure):
                   "bars": [[round(float(x), 2) for x in r] for r in b[["open", "high", "low", "close"]].values] if b is not None else [],
                   "read": rd, "expiry": next_expiry(k), "delay": int(time.time() - g["time"]) if g.get("time") else None}
     with LOCK:
-        STATE.update(stocks=stocks, indices=idx, time=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        STATE.update(stocks=stocks, indices=idx, time=datetime.now(UTC).isoformat(timespec="seconds"))
 
 
 def next_expiry(key):
@@ -339,7 +388,7 @@ def run(log=print):
                     log(f"NSE list: {e}")
                 last["nse"] = time.time()
             slow = time.time() < STATE["slow_until"]
-            every = 12 if live and not slow else 60 if live else 300
+            every = 5 if live and not slow else 60 if live else 300
             if time.time() - last["stocks"] >= every:
                 st = time.time() - last["struct"] >= 60
                 cycle(True, st)
