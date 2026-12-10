@@ -1,6 +1,7 @@
 import {
   Bell,
   BellOff,
+  CandlestickChart,
   RefreshCw,
   Send,
   Star,
@@ -8,7 +9,7 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link } from 'react-router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -83,7 +84,6 @@ const CATEGORIES: Array<{
 const STAR_KEY = 'sp_screener_starred_v1'
 
 export default function SpScreener() {
-  const navigate = useNavigate()
   const [universe, setUniverse] = useState<UniverseId>('nifty_stocks')
   const [tf, setTf] = useState<'5m' | '15m'>('5m')
   const [data, setData] = useState<ScanResponse | null>(null)
@@ -361,17 +361,18 @@ export default function SpScreener() {
           <thead>
             <tr className="border-b text-[10.5px] uppercase tracking-wider text-muted-foreground bg-muted/30">
               <th className="py-2 px-2 text-center w-8">★</th>
-              <th className="py-2 px-2.5 text-left">STOCK / STRIKE</th>
-              <th className="py-2 px-2 text-left">TYPE</th>
-              <th className="py-2 px-2.5 text-right">LTP</th>
-              <th className="py-2 px-2.5 text-center">SIGNAL</th>
-              <th className="py-2 px-2.5 text-left">ENTRY TIME</th>
-              <th className="py-2 px-2.5 text-right">ENTRY PRICE</th>
-              <th className="py-2 px-2.5 text-right">CURRENT P&amp;L</th>
-              <th className="py-2 px-2.5 text-right">TARGET PRICE</th>
-              <th className="py-2 px-2.5 text-right">SIGNAL GAP</th>
-              <th className="py-2 px-2.5 text-center">BREAKOUT</th>
-              <th className="py-2 px-2.5 text-right">NEXT BUY/SELL</th>
+              <th className="py-2 px-2 text-left">STOCK / STRIKE</th>
+              <th className="py-2 px-1.5 text-left">TYPE</th>
+              <th className="py-2 px-2 text-right">LTP</th>
+              <th className="py-2 px-2 text-center">SIGNAL</th>
+              <th className="py-2 px-2 text-left">ENTRY TIME</th>
+              <th className="py-2 px-2 text-right">ENTRY PRICE</th>
+              <th className="py-2 px-2 text-right">CURRENT P&amp;L</th>
+              <th className="py-2 px-2 text-right">TARGET PRICE</th>
+              <th className="py-2 px-2 text-right">SIGNAL GAP</th>
+              <th className="py-2 px-2 text-center">BREAKOUT</th>
+              <th className="py-2 px-2 text-right">NEXT BUY/SELL</th>
+              <th className="py-2 px-2 text-center">CHART</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border/40">
@@ -382,12 +383,8 @@ export default function SpScreener() {
               const tickDir = ltpDir[key]
               const isAlertGap = item.gap_pct <= 0.35
               return (
-                <tr
-                  key={key}
-                  onClick={() => navigate(chartHref(item.symbol, item.exchange))}
-                  className="hover:bg-muted/40 cursor-pointer transition-colors"
-                >
-                  <td className="py-1.5 px-2 text-center" onClick={(e) => toggleStar(key, e)}>
+                <tr key={key} className="hover:bg-muted/40 transition-colors">
+                  <td className="py-1.5 px-2 text-center cursor-pointer" onClick={(e) => toggleStar(key, e)}>
                     <Star
                       className={cn(
                         'h-3.5 w-3.5 inline',
@@ -395,20 +392,20 @@ export default function SpScreener() {
                       )}
                     />
                   </td>
-                  <td className="py-1.5 px-2.5 font-bold tracking-wide">{item.symbol}</td>
-                  <td className="py-1.5 px-2 text-[10.5px] text-muted-foreground uppercase">
+                  <td className="py-1.5 px-2 font-bold tracking-wide">{item.symbol}</td>
+                  <td className="py-1.5 px-1.5 text-[10.5px] text-muted-foreground uppercase">
                     {item.instrument_type || 'EQUITY'}
                   </td>
                   <td
                     className={cn(
-                      'py-1.5 px-2.5 text-right font-mono font-bold transition-colors',
+                      'py-1.5 px-2 text-right font-mono font-bold transition-colors',
                       tickDir === 'up' && 'text-emerald-400 bg-emerald-500/15',
                       tickDir === 'down' && 'text-rose-400 bg-rose-500/15'
                     )}
                   >
                     ₹{item.ltp.toFixed(2)}
                   </td>
-                  <td className="py-1.5 px-2.5 text-center">
+                  <td className="py-1.5 px-2 text-center">
                     <span
                       className={cn(
                         'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-bold',
@@ -420,32 +417,32 @@ export default function SpScreener() {
                       {item.trend} {isBuy ? '🟢' : '🔴'}
                     </span>
                   </td>
-                  <td className="py-1.5 px-2.5 text-[11px] text-muted-foreground whitespace-nowrap">
+                  <td className="py-1.5 px-2 text-[11px] text-muted-foreground whitespace-nowrap">
                     {item.entry_time || '-'}
                   </td>
-                  <td className="py-1.5 px-2.5 text-right font-mono text-muted-foreground">
+                  <td className="py-1.5 px-2 text-right font-mono text-muted-foreground">
                     ₹{item.entry.toFixed(2)}
                   </td>
                   <td
                     className={cn(
-                      'py-1.5 px-2.5 text-right font-mono font-bold',
+                      'py-1.5 px-2 text-right font-mono font-bold',
                       item.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
                     )}
                   >
                     {item.pnl >= 0 ? '+' : ''}
                     {item.pnl.toFixed(2)}
                   </td>
-                  <td className="py-1.5 px-2.5 text-right font-mono font-semibold text-amber-400">
+                  <td className="py-1.5 px-2 text-right font-mono font-semibold text-amber-400">
                     ₹{item.target.toFixed(2)}
                   </td>
-                  <td className="py-1.5 px-2.5 text-right font-mono">
+                  <td className="py-1.5 px-2 text-right font-mono">
                     {isAlertGap ? (
                       <span className="text-amber-400 font-bold">🚨 {item.signal_gap.toFixed(2)} 🚨</span>
                     ) : (
                       <span>{item.signal_gap.toFixed(2)}</span>
                     )}
                   </td>
-                  <td className="py-1.5 px-2.5 text-center font-bold text-[10.5px]">
+                  <td className="py-1.5 px-2 text-center font-bold text-[10.5px]">
                     {item.breakout === 'BREAK UP' ? (
                       <span className="inline-flex items-center gap-1 text-emerald-400">
                         BREAK UP <TrendingUp className="h-3 w-3" />
@@ -458,9 +455,18 @@ export default function SpScreener() {
                       <span className="text-muted-foreground">-</span>
                     )}
                   </td>
-                  <td className="py-1.5 px-2.5 text-right font-mono text-[11.5px] whitespace-nowrap">
+                  <td className="py-1.5 px-2 text-right font-mono text-[11.5px] whitespace-nowrap">
                     <span className="text-muted-foreground">{isBuy ? 'SELL' : 'BUY'} : </span>
                     <span className="font-semibold">{item.next_flip_price.toFixed(2)}</span>
+                  </td>
+                  <td className="py-1.5 px-2 text-center">
+                    <Link
+                      to={chartHref(item.symbol, item.exchange)}
+                      title={`Open ${item.symbol} Chart`}
+                      className="inline-flex items-center justify-center h-6 w-6 rounded border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      <CandlestickChart className="h-3.5 w-3.5" />
+                    </Link>
                   </td>
                 </tr>
               )
@@ -473,7 +479,7 @@ export default function SpScreener() {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="p-2 md:p-3 space-y-2 max-w-[1600px] mx-auto">
+      <div className="p-2 space-y-2 max-w-[1380px] mx-auto">
       {/* Category Bar (matches SP BOT PRO) */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/60 px-3 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
