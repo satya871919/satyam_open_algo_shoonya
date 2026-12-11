@@ -9,7 +9,7 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -49,6 +49,10 @@ interface ScreenerItem {
   next_flip_label: string
   next_flip_price: number
   ha_candle: 'GREEN' | 'RED'
+  _bar_open?: number
+  _bar_high?: number
+  _bar_low?: number
+  _ha_open?: number
 }
 
 interface ScanResponse {
@@ -60,9 +64,12 @@ interface ScanResponse {
   ready_count: number
   buy_count: number
   sell_count: number
+  refreshing?: boolean
   items: ScreenerItem[]
   error?: string
 }
+
+type FilterMode = 'all' | 'ready' | 'fresh' | 'buy' | 'sell'
 
 const CATEGORIES: Array<{
   id: UniverseId
@@ -82,10 +89,77 @@ const CATEGORIES: Array<{
 ]
 
 const STAR_KEY = 'sp_screener_starred_v1'
+const UNIVERSE_KEY = 'sp_screener_universe_v1'
+const TF_MAP_KEY = 'sp_screener_tf_map_v1'
+const FILTER_KEY = 'sp_screener_filter_v1'
+
+type TfId = '3m' | '5m' | '15m' | '30m'
+const VALID_UNIVERSES = new Set<UniverseId>(CATEGORIES.map((c) => c.id))
+const VALID_TFS = new Set<TfId>(['3m', '5m', '15m', '30m'])
+const VALID_FILTERS = new Set<FilterMode>(['all', 'ready', 'fresh', 'buy', 'sell'])
+
+function defaultTfForUniverse(u: UniverseId): TfId {
+  const cat = CATEGORIES.find((c) => c.id === u)
+  if (cat?.variant === 'opt') return '3m'
+  if (u === 'sensex') return '5m'
+  return '30m'
+}
+
+function readStoredTfMap(): Partial<Record<UniverseId, TfId>> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TF_MAP_KEY) || '{}')
+    return raw && typeof raw === 'object' ? raw : {}
+  } catch {
+    return {}
+  }
+}
 
 export default function SpScreener() {
-  const [universe, setUniverse] = useState<UniverseId>('nifty_stocks')
-  const [tf, setTf] = useState<'5m' | '15m'>('5m')
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  const [universe, setUniverse] = useState<UniverseId>(() => {
+    const fromUrl = searchParams.get('universe') as UniverseId | null
+    if (fromUrl && VALID_UNIVERSES.has(fromUrl)) return fromUrl
+    try {
+      const saved = localStorage.getItem(UNIVERSE_KEY) as UniverseId | null
+      if (saved && VALID_UNIVERSES.has(saved)) return saved
+    } catch {
+      // ignore storage errors
+    }
+    return 'nifty_stocks'
+  })
+
+  const [tfMap, setTfMap] = useState<Partial<Record<UniverseId, TfId>>>(() => readStoredTfMap())
+
+  const [filter, setFilter] = useState<FilterMode>(() => {
+    const fromUrl = searchParams.get('filter') as FilterMode | null
+    if (fromUrl && VALID_FILTERS.has(fromUrl)) return fromUrl
+    try {
+      const saved = localStorage.getItem(FILTER_KEY) as FilterMode | null
+      if (saved && VALID_FILTERS.has(saved)) return saved
+    } catch {
+      // ignore storage errors
+    }
+    return 'all'
+  })
+
+  const [tf, setTf] = useState<TfId>(() => {
+    const fromUrl = searchParams.get('tf') as TfId | null
+    if (fromUrl && VALID_TFS.has(fromUrl)) return fromUrl
+    const stored = readStoredTfMap()[universe]
+    if (stored && VALID_TFS.has(stored)) return stored
+    return defaultTfForUniverse(universe)
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(UNIVERSE_KEY, universe)
+      localStorage.setItem(FILTER_KEY, filter)
+    } catch {
+      // ignore storage errors
+    }
+    setSearchParams({ universe, tf, filter }, { replace: true })
+  }, [universe, tf, filter, setSearchParams])
   const [data, setData] = useState<ScanResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -102,6 +176,7 @@ export default function SpScreener() {
 
   const prevLtpRef = useRef<Record<string, number>>({})
   const tabCacheRef = useRef<Record<string, ScanResponse>>({})
+  const quickRefreshTimerRef = useRef<number | null>(null)
   const [ltpDir, setLtpDir] = useState<Record<string, 'up' | 'down'>>({})
   const wsRef = useRef<WebSocket | null>(null)
   const wsAuthedRef = useRef(false)
@@ -121,12 +196,13 @@ export default function SpScreener() {
   }
 
   const runScan = useCallback(
-    async (force = false, silent = false) => {
+    async (force = false, silent = false, includeQuotes = !wsAuthedRef.current) => {
       if (!silent) setLoading(true)
       if (!silent) setError(null)
       try {
+        const quotesParam = force || includeQuotes ? '1' : '0'
         const res = await fetch(
-          `/api/sp-screener/scan?universe=${universe}&tf=${tf}&force=${force ? '1' : '0'}`,
+          `/api/sp-screener/scan?universe=${universe}&tf=${tf}&force=${force ? '1' : '0'}&quotes=${quotesParam}`,
           { credentials: 'include' }
         )
         const json = (await res.json()) as ScanResponse
@@ -148,6 +224,18 @@ export default function SpScreener() {
         tabCacheRef.current[`${universe}:${tf}`] = json
         setData(json)
         setAlertsOn(Boolean(json.alerts_enabled))
+        if (json.refreshing && quickRefreshTimerRef.current == null) {
+          quickRefreshTimerRef.current = window.setTimeout(() => {
+            quickRefreshTimerRef.current = null
+            void runScan(false, true, true)
+          }, 1500)
+        }
+        if (json.refreshing && quickRefreshTimerRef.current == null) {
+          quickRefreshTimerRef.current = window.setTimeout(() => {
+            quickRefreshTimerRef.current = null
+            void runScan(false, true, true)
+          }, 1500)
+        }
       } catch (err) {
         if (!silent) setError(err instanceof Error ? err.message : 'Scan failed')
       } finally {
@@ -158,16 +246,26 @@ export default function SpScreener() {
   )
 
   useEffect(() => {
+    if (quickRefreshTimerRef.current != null) {
+      window.clearTimeout(quickRefreshTimerRef.current)
+      quickRefreshTimerRef.current = null
+    }
     const cached = tabCacheRef.current[`${universe}:${tf}`]
     if (cached) {
       setData(cached)
-      void runScan(false, true)
+      void runScan(false, true, true)
     } else {
-      void runScan(false, false)
+      void runScan(false, false, true)
     }
-    const id = window.setInterval(() => void runScan(false, true), 15000)
-    return () => window.clearInterval(id)
-  }, [runScan, universe, tf])
+    const id = window.setInterval(() => void runScan(false, true), wsLive ? 20000 : 15000)
+    return () => {
+      window.clearInterval(id)
+      if (quickRefreshTimerRef.current != null) {
+        window.clearTimeout(quickRefreshTimerRef.current)
+        quickRefreshTimerRef.current = null
+      }
+    }
+  }, [runScan, universe, tf, wsLive])
 
   useEffect(() => {
     let closed = false
@@ -196,6 +294,11 @@ export default function SpScreener() {
         socket.onclose = () => {
           wsAuthedRef.current = false
           setWsLive(false)
+          if (!closed) {
+            window.setTimeout(() => {
+              if (!closed) void connectWs()
+            }, 3000)
+          }
         }
         socket.onmessage = (evt) => {
           try {
@@ -230,14 +333,29 @@ export default function SpScreener() {
                   }
                   changed = true
                   const isBuy = it.trend === 'BUY'
-                  const pnl = isBuy ? ltp - it.entry : it.entry - ltp
-                  const signal_gap = Math.abs(ltp - it.sl)
-                  const gap_pct = ltp > 0 ? (signal_gap / ltp) * 100 : it.gap_pct
+                  let haClose = ltp
+                  let haSrc = ltp
+                  if (
+                    it._bar_open != null &&
+                    it._bar_high != null &&
+                    it._bar_low != null &&
+                    it._ha_open != null
+                  ) {
+                    const bHigh = Math.max(it._bar_high, ltp)
+                    const bLow = Math.min(it._bar_low, ltp)
+                    haClose = (it._bar_open + bHigh + bLow + ltp) * 0.25
+                    const haHigh = Math.max(bHigh, it._ha_open, haClose)
+                    const haLow = Math.min(bLow, it._ha_open, haClose)
+                    haSrc = (it._ha_open + haHigh + haLow + haClose) * 0.25
+                  }
+                  const pnl = isBuy ? haClose - it.entry : it.entry - haClose
+                  const signal_gap = Math.abs(haSrc - it.sl)
+                  const gap_pct = haSrc > 0 ? (signal_gap / haSrc) * 100 : it.gap_pct
                   const ready = it.fresh != null || gap_pct <= 0.35
                   const breakout =
-                    it.fresh === 'BUY' || (isBuy && ltp >= it.target)
+                    it.fresh === 'BUY' || (isBuy && haClose >= it.target)
                       ? 'BREAK UP'
-                      : it.fresh === 'SELL' || (!isBuy && ltp <= it.target)
+                      : it.fresh === 'SELL' || (!isBuy && haClose <= it.target)
                         ? 'BREAK DOWN'
                         : '-'
                   return {
@@ -280,6 +398,11 @@ export default function SpScreener() {
     }
   }, [])
 
+  const itemKeys = useMemo(
+    () => (data?.items ?? []).map((i) => `${i.exchange}:${i.symbol}`).join(','),
+    [data?.items]
+  )
+
   useEffect(() => {
     const nextSyms = (data?.items ?? []).map((i) => ({ symbol: i.symbol, exchange: i.exchange }))
     const sock = wsRef.current
@@ -292,7 +415,7 @@ export default function SpScreener() {
       }
     }
     subbedRef.current = nextSyms
-  }, [universe, data?.total])
+  }, [itemKeys])
 
   async function postWithCsrf(url: string, body: Record<string, unknown>) {
     const csrfRes = await fetch('/auth/csrf-token', { credentials: 'include' })
@@ -326,15 +449,25 @@ export default function SpScreener() {
   }
 
   const sortedItems = useMemo(() => {
-    const items = [...(data?.items ?? [])]
+    let items = [...(data?.items ?? [])]
+    if (filter === 'ready') items = items.filter((i) => i.ready)
+    else if (filter === 'fresh') items = items.filter((i) => Boolean(i.fresh))
+    else if (filter === 'buy') items = items.filter((i) => i.trend === 'BUY')
+    else if (filter === 'sell') items = items.filter((i) => i.trend === 'SELL')
+
     items.sort((a, b) => {
       const sa = starred[`${a.exchange}:${a.symbol}`] ? 1 : 0
       const sb = starred[`${b.exchange}:${b.symbol}`] ? 1 : 0
       if (sa !== sb) return sb - sa
-      return 0
+
+      const ia = a.instrument_type === 'INDEX' || a.exchange.endsWith('_INDEX') ? 1 : 0
+      const ib = b.instrument_type === 'INDEX' || b.exchange.endsWith('_INDEX') ? 1 : 0
+      if (ia !== ib) return ib - ia
+
+      return a.symbol.localeCompare(b.symbol)
     })
     return items
-  }, [data, starred])
+  }, [data, starred, filter])
 
   const activeCatLabel = CATEGORIES.find((c) => c.id === universe)?.label ?? 'SP SCREENER'
   const isOptionsTab =
@@ -393,8 +526,16 @@ export default function SpScreener() {
                     />
                   </td>
                   <td className="py-1.5 px-2 font-bold tracking-wide">{item.symbol}</td>
-                  <td className="py-1.5 px-1.5 text-[10.5px] text-muted-foreground uppercase">
-                    {item.instrument_type || 'EQUITY'}
+                  <td className="py-1.5 px-1.5 text-[10.5px] uppercase whitespace-nowrap">
+                    {item.instrument_type?.includes('ATM') ? (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/40 font-bold">
+                        {item.instrument_type}
+                      </span>
+                    ) : item.instrument_type?.includes('ITM') ? (
+                      <span className="text-sky-400 font-semibold">{item.instrument_type}</span>
+                    ) : (
+                      <span className="text-muted-foreground">{item.instrument_type || 'EQUITY'}</span>
+                    )}
                   </td>
                   <td
                     className={cn(
@@ -492,7 +633,11 @@ export default function SpScreener() {
               <button
                 key={c.id}
                 type="button"
-                onClick={() => setUniverse(c.id)}
+                onClick={() => {
+                  setUniverse(c.id)
+                  const savedTf = tfMap[c.id]
+                  setTf(savedTf && VALID_TFS.has(savedTf) ? savedTf : defaultTfForUniverse(c.id))
+                }}
                 className={cn(
                   'px-2.5 py-1 rounded text-[11px] font-bold transition-colors border',
                   active
@@ -521,11 +666,22 @@ export default function SpScreener() {
             {wsLive ? 'WS Live' : 'Polling'}
           </Badge>
           <div className="flex items-center rounded border bg-background p-0.5">
-            {(['5m', '15m'] as const).map((t) => (
+            {(['3m', '5m', '15m', '30m'] as const).map((t) => (
               <button
                 key={t}
                 type="button"
-                onClick={() => setTf(t)}
+                onClick={() => {
+                  setTf(t)
+                  setTfMap((prev) => {
+                    const next = { ...prev, [universe]: t }
+                    try {
+                      localStorage.setItem(TF_MAP_KEY, JSON.stringify(next))
+                    } catch {
+                      // ignore storage errors
+                    }
+                    return next
+                  })
+                }}
                 className={cn(
                   'px-2 py-0.5 text-[11px] rounded font-semibold',
                   tf === t ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'
@@ -591,6 +747,33 @@ export default function SpScreener() {
             Alerts 🚨 {data?.ready_count ?? 0}
           </span>
         </div>
+      </div>
+
+      {/* Filter Pills (All / Ready for Trade / Fresh Breakouts / BUY / SELL) */}
+      <div className="flex flex-wrap items-center gap-1.5 px-1">
+        {(
+          [
+            ['all', 'All'],
+            ['ready', 'Ready for Trade'],
+            ['fresh', 'Fresh Breakouts'],
+            ['buy', 'BUY Active'],
+            ['sell', 'SELL Active'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setFilter(id)}
+            className={cn(
+              'px-2.5 py-0.5 rounded-full text-[11px] font-medium border transition-colors',
+              filter === id
+                ? 'bg-primary text-primary-foreground border-primary'
+                : 'bg-card text-muted-foreground hover:text-foreground'
+            )}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
       {isOptionsTab ? (

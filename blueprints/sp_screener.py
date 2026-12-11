@@ -22,8 +22,9 @@ def api_sp_scan():
     universe = request.args.get("universe", "banknifty_stocks")
     tf = request.args.get("tf", "5m")
     force = request.args.get("force", "0") == "1"
+    with_quotes = request.args.get("quotes", "1") != "0"
     try:
-        return jsonify(scan_universe(universe=universe, tf=tf, force=force))
+        return jsonify(scan_universe(universe=universe, tf=tf, force=force, with_quotes=with_quotes))
     except Exception as exc:
         logger.exception("SP Screener scan error: %s", exc)
         return jsonify({"error": str(exc)}), 500

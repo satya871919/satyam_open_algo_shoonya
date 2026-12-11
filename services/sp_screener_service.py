@@ -46,24 +46,82 @@ BANKNIFTY_STOCKS: list[str] = [
     "BANKBARODA", "PNB", "FEDERALBNK", "IDFCFIRSTB", "AUBANK", "CANBK",
 ]
 
+_CORE_SET = set(NIFTY_STOCKS) | set(BANKNIFTY_STOCKS)
+
+MIDCAP_STOCKS: list[str] = [
+    s for s in [
+        "ASHOKLEY", "ASTRAL", "AUROPHARMA", "BHEL", "COFORGE", "CONCOR",
+        "CUMMINSIND", "DIXON", "GODREJPROP", "HINDPETRO", "INDHOTEL", "IRCTC",
+        "JUBLFOOD", "LUPIN", "MPHASIS", "MRF", "OBEROIRLTY", "OFSS",
+        "PAGEIND", "PERSISTENT", "PETRONET", "PIIND", "POLYCAB", "SAIL",
+        "SRF", "SUPREMEIND", "TATACOMM", "VOLTAS",
+    ]
+    if s not in _CORE_SET
+]
+
+FINNIFTY_STOCKS: list[str] = [
+    s for s in [
+        "BAJAJHLDNG", "CHOLAFIN", "HDFCAMC", "ICICIGI", "ICICIPRULI",
+        "LICHSGFIN", "MUTHOOTFIN", "PFC", "RECLTD", "SBICARD",
+    ]
+    if s not in _CORE_SET
+]
+
 _LOCK = threading.Lock()
 _HIST_LOCK = threading.Lock()
-_SHOONYA_HIST_SEM = threading.Semaphore(2)
+_SHOONYA_HIST_SEM = threading.Semaphore(5)
+_BG_REFRESH_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="sp_bg")
+_SCAN_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="sp_scan")
+_LTP_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sp_ltp")
+_SAVE_TIMER: threading.Timer | None = None
+_SAVE_LOCK = threading.Lock()
 _ALERTS_ENABLED = False
 _BG_STARTED = False
 _ACTIVE_TARGET: tuple[str, str] = ("banknifty_stocks", "5m")
 _LAST_ALERT_TS: dict[tuple[str, str], float] = {}
 _CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
-_OPT_SYM_CACHE: dict[tuple[str, str], tuple[float, list[tuple[str, str]]]] = {}
+_OPT_SYM_CACHE: dict[tuple[str, str], tuple[str, float, list[tuple[str, str]]]] = {}
+_OPT_MONEYNESS: dict[tuple[str, str], str] = {}
 _HIST_CACHE: dict[str, dict[str, Any]] = {}
+_REFRESHING_KEYS: set[str] = set()
 _HIST_LOADED = False
 _HIST_CACHE_PATH = Path(__file__).resolve().parent.parent / "market_lab" / "data" / "sp_history_cache.json"
 
-# SP BOT defaults matching sp_bot_strategy
-DEFAULT_ATR_MULT = 1.75
-DEFAULT_ATR_PERIOD = 10.0
+# SP BOT defaults for Stocks (30m: 1.55 / 2) vs Options (3m: 1.65 / 2) vs Indices (5m: 1.65 / 10)
+DEFAULT_ATR_MULT = 1.55
+DEFAULT_ATR_PERIOD = 2.0
 DEFAULT_TARGET_MULT = 2.0
+OPT_ATR_MULT = 1.65
+OPT_ATR_PERIOD = 2.0
+OPT_TARGET_MULT = 1.9
+OPT_LINREG_LEN = 15
+IDX_ATR_MULT = 1.65
+IDX_ATR_PERIOD = 10.0
+IDX_TARGET_MULT = 1.9
 READY_GAP_PCT = 0.35  # <= 0.35% distance to ATR tstop line => READY FOR TRADE
+
+
+def _calc_linreg(arr: np.ndarray, length: int) -> np.ndarray:
+    """Endpoint linear regression matching SP BOT indicator's calcLinReg."""
+    n = len(arr)
+    p = max(1, int(length))
+    if p == 1 or n < p:
+        return arr.copy()
+    out = arr.copy()
+    x = np.arange(p, dtype=np.float64)
+    sum_x = x.sum()
+    sum_x2 = (x * x).sum()
+    denom = p * sum_x2 - sum_x * sum_x
+    if denom == 0:
+        return out
+    for i in range(p - 1, n):
+        y = arr[i - p + 1 : i + 1]
+        sum_y = y.sum()
+        sum_xy = (x * y).sum()
+        slope = (p * sum_xy - sum_x * sum_y) / denom
+        intercept = (sum_y - slope * sum_x) / p
+        out[i] = intercept + slope * (p - 1)
+    return out
 
 
 def _calc_rma(arr: np.ndarray, length: float) -> np.ndarray:
@@ -92,6 +150,7 @@ def evaluate_sp_bot(
     atr_mult: float = DEFAULT_ATR_MULT,
     atr_period: float = DEFAULT_ATR_PERIOD,
     target_mult: float = DEFAULT_TARGET_MULT,
+    linreg_len: int = 0,
 ) -> dict[str, Any] | None:
     """Run SP BOT (Heikin-Ashi + ATR Trailing Stop) on OHLC DataFrame."""
     if df is None or len(df) < 5:
@@ -127,7 +186,7 @@ def evaluate_sp_bot(
     ha_high = np.maximum(highs, np.maximum(ha_open, ha_close))
     ha_low = np.minimum(lows, np.minimum(ha_open, ha_close))
 
-    # 2. HA ohlc4 source
+    # 2. HA ohlc4 source (exact match to sp_bot.js: no LinReg on tStop src)
     src = (ha_open + ha_high + ha_low + ha_close) * 0.25
 
     # 3. HA True Range & RMA ATR
@@ -142,11 +201,12 @@ def evaluate_sp_bot(
     atr = _calc_rma(tr, atr_period)
     loss = atr * float(atr_mult)
 
-    # 4. Trailing stop & crossovers
+    # 4. Trailing stop & crossovers (exact match to sp_screener.py)
     t_stop = np.empty(n, dtype=np.float64)
     t_stop[0] = src[0]
     last_sig = "BUY" if src[0] >= t_stop[0] else "SELL"
     entry_price = float(closes[0])
+    entry_sl = float(t_stop[0])
     entry_idx = 0
     fresh_signal: str | None = None
 
@@ -163,26 +223,25 @@ def evaluate_sp_bot(
 
         if sig:
             last_sig = sig
-            entry_price = float(closes[i])
+            entry_price = float(pt)
+            entry_sl = float(curr_t)
             entry_idx = i
         if i == n - 1:
             fresh_signal = sig
 
     ltp = float(closes[-1])
+    ha_ltp = float(ha_close[-1])
+    ha_src = float(src[-1])
     curr_tstop = float(t_stop[-1])
-    curr_src = float(src[-1])
-    is_buy = curr_src > curr_tstop
+    is_buy = last_sig == "BUY"
     trend = "BUY" if is_buy else "SELL"
 
-    # If no crossover occurred in window, anchor entry to trend
-    if last_sig != trend:
-        last_sig = trend
-
-    diff = abs(entry_price - curr_tstop) * target_mult
+    diff = abs(entry_price - entry_sl) * target_mult
     target_price = (entry_price + diff) if is_buy else (entry_price - diff)
-    pnl = (ltp - entry_price) if is_buy else (entry_price - ltp)
-    signal_gap = abs(ltp - curr_tstop)
-    gap_pct = (signal_gap / ltp * 100.0) if ltp > 0 else 999.0
+    # Match sp_bot.js HUD: Current P/L uses HA close; Signal Gap uses HA ohlc4 (eF) vs tStop.
+    pnl = (ha_ltp - entry_price) if is_buy else (entry_price - ha_ltp)
+    signal_gap = abs(ha_src - curr_tstop)
+    gap_pct = (signal_gap / ha_src * 100.0) if ha_src > 0 else 999.0
 
     # Ready for Trade when price approaches ATR trailing stop line
     ready_for_trade = (fresh_signal is None) and (gap_pct <= READY_GAP_PCT)
@@ -213,16 +272,20 @@ def evaluate_sp_bot(
 
     if exchange.endswith("_INDEX"):
         inst_type = "INDEX"
+    elif (symbol, exchange) in _OPT_MONEYNESS:
+        inst_type = _OPT_MONEYNESS[(symbol, exchange)]
     elif exchange in ("NFO", "BFO") and symbol.endswith("CE"):
         inst_type = "CALL"
     elif exchange in ("NFO", "BFO") and symbol.endswith("PE"):
         inst_type = "PUT"
+    elif exchange == "MCX" or symbol.endswith("FUT"):
+        inst_type = "FUT"
     else:
         inst_type = "EQUITY"
 
-    if fresh_signal == "BUY" or (is_buy and ltp >= target_price):
+    if fresh_signal == "BUY" or (is_buy and ha_ltp >= target_price):
         breakout = "BREAK UP"
-    elif fresh_signal == "SELL" or (not is_buy and ltp <= target_price):
+    elif fresh_signal == "SELL" or (not is_buy and ha_ltp <= target_price):
         breakout = "BREAK DOWN"
     else:
         breakout = "-"
@@ -247,7 +310,11 @@ def evaluate_sp_bot(
         "gap_pct": round(gap_pct, 2),
         "next_flip_label": next_flip_label,
         "next_flip_price": round(curr_tstop, 2),
-        "ha_candle": "GREEN" if ha_close[-1] >= ha_open[-1] else "RED",
+        "ha_candle": "GREEN" if ha_ltp >= ha_open[-1] else "RED",
+        "_bar_open": round(float(opens[-1]), 4),
+        "_bar_high": round(float(highs[-1]), 4),
+        "_bar_low": round(float(lows[-1]), 4),
+        "_ha_open": round(float(ha_open[-1]), 4),
     }
 
 
@@ -261,10 +328,10 @@ def _fetch_history_df(symbol: str, exchange: str, tf: str) -> pd.DataFrame | Non
             from services.history_service import get_history_with_auth
 
             now_utc = datetime.now(UTC)
-            days = 5 if tf in ("1m", "3m", "5m") else 15
+            days = 30 if tf == "30m" else (15 if tf == "15m" else 5)
             start_d = (now_utc - timedelta(days=days)).strftime("%Y-%m-%d")
             end_d = now_utc.strftime("%Y-%m-%d")
-            oa_tf = {"1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "1h": "1h"}.get(tf, "5m")
+            oa_tf = {"1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1h"}.get(tf, "5m")
             with _SHOONYA_HIST_SEM:
                 ok, payload, _ = get_history_with_auth(
                     auth_token=auth_token,
@@ -290,7 +357,7 @@ def _fetch_history_df(symbol: str, exchange: str, tf: str) -> pd.DataFrame | Non
         try:
             from market_lab.sm import market as M
 
-            y_tf = "5m" if tf in ("1m", "3m", "5m") else "15m"
+            y_tf = tf if tf in ("5m", "15m", "30m") else ("5m" if tf in ("1m", "3m") else "15m")
             rng = "5d" if y_tf == "5m" else "1mo"
             url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}.NS?interval={y_tf}&range={rng}"
             d = M.get_json(url)["chart"]["result"][0]
@@ -305,13 +372,80 @@ def _fetch_history_df(symbol: str, exchange: str, tf: str) -> pd.DataFrame | Non
     return None
 
 
+def _get_920_atm_strike(underlying: str, today_str: str) -> float | None:
+    """Find today's 09:20 IST spot price and round to nearest strike step."""
+    spot_map = {
+        "NIFTY": ("NIFTY", "NSE_INDEX", 50.0),
+        "BANKNIFTY": ("BANKNIFTY", "NSE_INDEX", 100.0),
+        "SENSEX": ("SENSEX", "BSE_INDEX", 100.0),
+    }
+    if underlying not in spot_map:
+        return None
+    sym, exch, step = spot_map[underlying]
+    try:
+        # Fast path: check _HIST_CACHE before making a network call
+        _load_hist_cache_once()
+        with _HIST_LOCK:
+            cached = _HIST_CACHE.get(f"{exch}:{sym}:5m")
+            cached_bars = list(cached.get("bars") or []) if cached else []
+        for b in cached_bars:
+            if len(b) >= 5 and b[4] is not None:
+                try:
+                    raw_ts = b[4]
+                    if isinstance(raw_ts, (int, float)):
+                        dt = datetime.fromtimestamp(float(raw_ts), tz=UTC) + _IST
+                    else:
+                        dt = pd.to_datetime(raw_ts).to_pydatetime()
+                        if dt.tzinfo is not None:
+                            dt = dt.astimezone(UTC) + _IST
+                    if dt.strftime("%Y-%m-%d") == today_str and (dt.hour, dt.minute) >= (9, 20):
+                        px = float(b[3])
+                        if px > 0:
+                            return round(px / step) * step
+                except Exception:
+                    continue
+
+        df = _fetch_history_df(sym, exch, "5m")
+        if df is None or df.empty:
+            return None
+        cols = {str(c).lower(): c for c in df.columns}
+        ts_col = cols.get("timestamp")
+        close_col = cols.get("close")
+        if not close_col:
+            return None
+        ts_series = df[ts_col] if ts_col else df.index
+        for idx, raw_ts in enumerate(ts_series):
+            try:
+                if isinstance(raw_ts, (int, float)):
+                    dt = datetime.fromtimestamp(float(raw_ts), tz=UTC) + _IST
+                else:
+                    dt = pd.to_datetime(raw_ts).to_pydatetime()
+                    if dt.tzinfo is not None:
+                        dt = dt.astimezone(UTC) + _IST
+                if dt.strftime("%Y-%m-%d") == today_str and (dt.hour, dt.minute) >= (9, 20):
+                    px = float(df.iloc[idx][close_col])
+                    if px > 0:
+                        return round(px / step) * step
+            except Exception:
+                continue
+    except Exception as exc:
+        logger.debug("9:20 ATM lookup failed for %s: %s", underlying, exc)
+    return None
+
+
 def _resolve_option_symbols(underlying: str, exchange: str) -> list[tuple[str, str]]:
-    """Resolve ATM +/- 2 CE and PE option symbols using OpenAlgo's option_chain_service (cached 60s)."""
+    """Resolve ATM +/- 3 CE and PE option symbols, locked to today's 09:20 IST ATM."""
+    now_ist = datetime.now(UTC) + _IST
+    today_str = now_ist.strftime("%Y-%m-%d")
+    after_920 = (now_ist.hour, now_ist.minute) >= (9, 20)
     ck = (underlying, exchange)
     if ck in _OPT_SYM_CACHE:
-        ts, syms = _OPT_SYM_CACHE[ck]
-        if time.time() - ts < 60 and syms:
-            return syms
+        cached_date, ts, syms = _OPT_SYM_CACHE[ck]
+        if syms:
+            if after_920 and cached_date == today_str:
+                return syms
+            if not after_920 and (time.time() - ts < 60):
+                return syms
     try:
         from database.auth_db import get_first_available_api_key
         from market_lab.sm.feed import next_expiry
@@ -325,26 +459,47 @@ def _resolve_option_symbols(underlying: str, exchange: str) -> list[tuple[str, s
         if not exp_iso:
             return []
         exp_fmt = datetime.strptime(exp_iso, "%Y-%m-%d").strftime("%d%b%y").upper()
+        atm_920 = _get_920_atm_strike(underlying, today_str) if after_920 else None
+        fetch_count = 15 if atm_920 is not None else 3
         ok, payload, _ = get_option_chain(
             underlying=underlying,
             exchange=exchange,
             expiry_date=exp_fmt,
-            strike_count=5,
+            strike_count=fetch_count,
             api_key=api_key,
             with_quotes=False,
         )
         if not ok or payload.get("status") != "success":
             return []
 
+        chain = payload.get("chain") or []
+        step = 50.0 if underlying == "NIFTY" else 100.0
+        atm_ref = atm_920 if atm_920 is not None else float(payload.get("atm_strike") or 0)
+        if atm_920 is not None and chain:
+            lo_k, hi_k = atm_920 - 3 * step, atm_920 + 3 * step
+            filtered = [r for r in chain if lo_k <= float(r.get("strike") or 0) <= hi_k]
+            if filtered:
+                chain = filtered
+
         out: list[tuple[str, str]] = []
-        for row in payload.get("chain") or []:
+        for row in chain:
+            strike = float(row.get("strike") or 0)
+            steps_diff = int(round((strike - atm_ref) / step)) if atm_ref > 0 else 0
             for side in ("ce", "pe"):
                 leg = row.get(side) or {}
                 sym = leg.get("symbol")
                 if sym:
                     out.append((sym, exchange))
+                    if atm_ref > 0:
+                        if steps_diff == 0:
+                            tag = "ATM"
+                        elif side == "ce":
+                            tag = f"ITM {abs(steps_diff)}" if steps_diff < 0 else f"OTM {abs(steps_diff)}"
+                        else:
+                            tag = f"ITM {abs(steps_diff)}" if steps_diff > 0 else f"OTM {abs(steps_diff)}"
+                        _OPT_MONEYNESS[(sym, exchange)] = f"{'CALL' if side == 'ce' else 'PUT'} {tag}"
         if out:
-            _OPT_SYM_CACHE[ck] = (time.time(), out)
+            _OPT_SYM_CACHE[ck] = (today_str, time.time(), out)
         return out
     except Exception as exc:
         logger.debug("Option symbol resolution failed for %s: %s", underlying, exc)
@@ -380,24 +535,33 @@ def _hold_position_targets() -> list[tuple[str, str]]:
 
 
 def _commodity_targets() -> list[tuple[str, str]]:
-    """Return nearest active MCX futures for GOLDM, SILVERM, CRUDEOILM, NATURALGAS."""
+    """Return nearest active MCX futures for Gold, Silver, Crude Oil, and Natural Gas."""
     try:
         from database.symbol import SymToken
 
-        out: list[tuple[str, str]] = []
-        for base in ("GOLDM", "SILVERM", "CRUDEOILM", "NATURALGAS"):
-            row = (
-                SymToken.query.filter(
-                    SymToken.exchange == "MCX",
-                    SymToken.name == base,
-                    SymToken.instrumenttype == "FUTCOM",
-                )
-                .order_by(SymToken.expiry.asc())
-                .first()
-            )
-            if row and row.symbol:
-                out.append((row.symbol, "MCX"))
-        return out
+        today_ist = (datetime.now(UTC) + _IST).date()
+        bases = ("GOLD", "GOLDM", "SILVER", "SILVERM", "CRUDEOIL", "CRUDEOILM", "NATURALGAS", "NATGASMINI")
+        rows = SymToken.query.filter(
+            SymToken.exchange == "MCX",
+            SymToken.name.in_(bases),
+            SymToken.instrumenttype.in_(("FUT", "FUTCOM")),
+        ).all()
+
+        best: dict[str, tuple[Any, str]] = {}
+        for r in rows:
+            if not r.symbol or not r.expiry:
+                continue
+            try:
+                exp_d = datetime.strptime(str(r.expiry).strip(), "%d-%b-%y").date()
+            except ValueError:
+                continue
+            if exp_d < today_ist:
+                continue
+            prev = best.get(r.name)
+            if prev is None or exp_d < prev[0]:
+                best[r.name] = (exp_d, r.symbol)
+
+        return [(best[b][1], "MCX") for b in bases if b in best]
     except Exception as exc:
         logger.debug("Commodity targets lookup failed: %s", exc)
         return []
@@ -407,15 +571,15 @@ def _universe_targets(universe: str) -> list[tuple[str, str]]:
     if universe == "all":
         return [("NIFTY", "NSE_INDEX"), ("BANKNIFTY", "NSE_INDEX")] + [(s, "NSE") for s in NIFTY_STOCKS[:25]]
     if universe == "nifty_stocks":
-        return [("NIFTY", "NSE_INDEX")] + [(s, "NSE") for s in NIFTY_STOCKS[:30]]
+        return [("NIFTY", "NSE_INDEX")] + [(s, "NSE") for s in NIFTY_STOCKS]
     if universe == "banknifty_stocks":
         return [("BANKNIFTY", "NSE_INDEX")] + [(s, "NSE") for s in BANKNIFTY_STOCKS]
     if universe == "sensex":
         return [("SENSEX", "BSE_INDEX")]
     if universe == "midcap":
-        return [("MIDCPNIFTY", "NSE_INDEX")]
+        return [("MIDCPNIFTY", "NSE_INDEX")] + [(s, "NSE") for s in MIDCAP_STOCKS]
     if universe == "finnifty":
-        return [("FINNIFTY", "NSE_INDEX")]
+        return [("FINNIFTY", "NSE_INDEX")] + [(s, "NSE") for s in FINNIFTY_STOCKS]
     if universe == "commodity":
         return _commodity_targets()
     if universe == "nifty_options":
@@ -495,7 +659,7 @@ def _fetch_live_ltps(targets: list[tuple[str, str]]) -> dict[tuple[str, str], fl
 
 
 def _tf_seconds(tf: str) -> int:
-    return {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "1h": 3600}.get(tf, 300)
+    return {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600}.get(tf, 300)
 
 
 def _load_hist_cache_once() -> None:
@@ -519,17 +683,29 @@ def _save_hist_cache() -> None:
     try:
         _HIST_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
         with _HIST_LOCK:
-            snapshot = json.dumps(_HIST_CACHE)
+            items_copy = {k: dict(v) for k, v in _HIST_CACHE.items()}
+        snapshot = json.dumps(items_copy)
         _HIST_CACHE_PATH.write_text(snapshot, encoding="utf-8")
     except Exception as exc:
         logger.debug("Could not save sp_history_cache.json: %s", exc)
+
+
+def _schedule_hist_save() -> None:
+    """Debounce 5MB cache writes so batch refreshes write to disk only once."""
+    global _SAVE_TIMER
+    with _SAVE_LOCK:
+        if _SAVE_TIMER is not None:
+            _SAVE_TIMER.cancel()
+        _SAVE_TIMER = threading.Timer(3.0, _save_hist_cache)
+        _SAVE_TIMER.daemon = True
+        _SAVE_TIMER.start()
 
 
 def _df_to_bars(df: pd.DataFrame) -> list[list[Any]]:
     cols = {str(c).lower(): c for c in df.columns}
     if not {"open", "high", "low", "close"}.issubset(cols):
         return []
-    sub = df[[cols["open"], cols["high"], cols["low"], cols["close"]]].dropna().tail(200)
+    sub = df[[cols["open"], cols["high"], cols["low"], cols["close"]]].dropna().tail(500)
     ts_col = cols.get("timestamp")
     if ts_col is not None:
         ts_list = df.loc[sub.index, ts_col].tolist()
@@ -543,17 +719,45 @@ def _df_to_bars(df: pd.DataFrame) -> list[list[Any]]:
     ]
 
 
+def _bg_refresh_key(sym: str, exch: str, tf: str, cur_bucket: int, key: str) -> None:
+    """Refresh stale candle-bucket history in background without blocking UI."""
+    try:
+        df = _fetch_history_df(sym, exch, tf)
+        if df is not None:
+            bars = _df_to_bars(df)
+            if len(bars) >= 5:
+                with _HIST_LOCK:
+                    _HIST_CACHE[key] = {"v": 2, "bucket": cur_bucket, "bars": bars}
+                _CACHE.clear()
+                _schedule_hist_save()
+    except Exception:
+        pass
+    finally:
+        with _HIST_LOCK:
+            _REFRESHING_KEYS.discard(key)
+
+
 def _get_cached_bars(sym: str, exch: str, tf: str, force: bool = False) -> tuple[list[list[float]] | None, bool]:
-    """Return (bars, from_cache) using persistent daily history cache unless force=True."""
+    """Return (bars, from_cache) instantly from cache, refreshing stale buckets in background."""
     _load_hist_cache_once()
-    today_ist = (datetime.now(UTC) + _IST).strftime("%Y-%m-%d")
+    now_ts = time.time()
+    cur_bucket = int(now_ts) // _tf_seconds(tf)
     key = f"{exch}:{sym}:{tf}"
 
     if not force:
+        stale_needs_refresh = False
+        cached_bars: list[list[float]] | None = None
         with _HIST_LOCK:
             entry = _HIST_CACHE.get(key)
-            if entry and entry.get("date") == today_ist and len(entry.get("bars") or []) >= 5:
-                return [list(b) for b in entry["bars"]], True
+            if entry and entry.get("v") == 2 and len(entry.get("bars") or []) >= 5:
+                cached_bars = [list(b) for b in entry["bars"]]
+                if entry.get("bucket") != cur_bucket and key not in _REFRESHING_KEYS:
+                    _REFRESHING_KEYS.add(key)
+                    stale_needs_refresh = True
+        if stale_needs_refresh:
+            _BG_REFRESH_POOL.submit(_bg_refresh_key, sym, exch, tf, cur_bucket, key)
+        if cached_bars is not None:
+            return cached_bars, True
 
     df = _fetch_history_df(sym, exch, tf)
     if df is None:
@@ -562,10 +766,9 @@ def _get_cached_bars(sym: str, exch: str, tf: str, force: bool = False) -> tuple
     if len(bars) < 5:
         return None, False
 
-    cur_bucket = int(time.time()) // _tf_seconds(tf)
     with _HIST_LOCK:
         _HIST_CACHE[key] = {
-            "date": today_ist,
+            "v": 2,
             "bucket": cur_bucket,
             "bars": bars,
         }
@@ -583,8 +786,8 @@ def _apply_live_tick_to_bars(sym: str, exch: str, tf: str, bars: list[list[float
             last_bucket = int(entry.get("bucket", cur_bucket)) if entry else cur_bucket
             if cur_bucket > last_bucket:
                 bars.append([ltp_f, ltp_f, ltp_f, ltp_f, int(time.time())])
-                if len(bars) > 200:
-                    bars = bars[-200:]
+                if len(bars) > 500:
+                    bars = bars[-500:]
                 if entry is not None:
                     entry["bucket"] = cur_bucket
                     entry["bars"] = [list(b) for b in bars]
@@ -601,15 +804,20 @@ def _apply_live_tick_to_bars(sym: str, exch: str, tf: str, bars: list[list[float
     return pd.DataFrame([b[:4] for b in bars], columns=["open", "high", "low", "close"])
 
 
-def scan_universe(universe: str = "banknifty_stocks", tf: str = "5m", force: bool = False) -> dict[str, Any]:
-    """Scan only the active universe using cached history + live Shoonya multiquotes."""
+def scan_universe(
+    universe: str = "banknifty_stocks",
+    tf: str = "5m",
+    force: bool = False,
+    with_quotes: bool = True,
+) -> dict[str, Any]:
+    """Scan only the active universe using cached history + optional live multiquotes."""
     global _ACTIVE_TARGET
     _ACTIVE_TARGET = (universe, tf)
 
     cache_key = (universe, tf)
     if not force and cache_key in _CACHE:
         ts, cached = _CACHE[cache_key]
-        if time.time() - ts < 1:
+        if time.time() - ts < 2:
             return cached
 
     raw_targets = _universe_targets(universe)
@@ -628,39 +836,50 @@ def scan_universe(universe: str = "banknifty_stocks", tf: str = "5m", force: boo
     live_ltps: dict[tuple[str, str], float] = {}
 
     if targets:
-        with ThreadPoolExecutor(max_workers=7) as pool:
-            ltp_fut = pool.submit(_fetch_live_ltps, targets)
-            bar_futs = {
-                pool.submit(_get_cached_bars, sym, exch, tf, force): (sym, exch)
-                for sym, exch in targets
-            }
+        ltp_fut = _LTP_POOL.submit(_fetch_live_ltps, targets) if with_quotes else None
+        bar_futs = {
+            _SCAN_POOL.submit(_get_cached_bars, sym, exch, tf, force): (sym, exch)
+            for sym, exch in targets
+        }
+        if ltp_fut is not None:
             try:
                 live_ltps = ltp_fut.result(timeout=4)
             except Exception:
                 live_ltps = {}
 
-            for fut in as_completed(bar_futs):
-                sym, exch = bar_futs[fut]
-                try:
-                    bars, from_cache = fut.result()
-                    if not bars:
-                        continue
-                    df = _apply_live_tick_to_bars(sym, exch, tf, bars, live_ltps.get((sym, exch)))
-                    res = evaluate_sp_bot(df, sym, exch, tf)
-                    if res:
-                        rk = (res["symbol"].upper(), res["exchange"].upper())
-                        if rk not in seen_results:
-                            seen_results.add(rk)
-                            results.append(res)
-                        if from_cache:
-                            cached_hits += 1
-                        else:
-                            fetched_new = True
-                except Exception:
-                    pass
+        for fut in as_completed(bar_futs):
+            sym, exch = bar_futs[fut]
+            try:
+                bars, from_cache = fut.result()
+                if not bars:
+                    continue
+                df = _apply_live_tick_to_bars(sym, exch, tf, bars, live_ltps.get((sym, exch)))
+                is_opt = exch in ("NFO", "BFO")
+                is_idx = exch.endswith("_INDEX")
+                res = evaluate_sp_bot(
+                    df,
+                    sym,
+                    exch,
+                    tf,
+                    atr_mult=OPT_ATR_MULT if is_opt else (IDX_ATR_MULT if is_idx else DEFAULT_ATR_MULT),
+                    atr_period=OPT_ATR_PERIOD if is_opt else (IDX_ATR_PERIOD if is_idx else DEFAULT_ATR_PERIOD),
+                    target_mult=OPT_TARGET_MULT if is_opt else (IDX_TARGET_MULT if is_idx else DEFAULT_TARGET_MULT),
+                    linreg_len=OPT_LINREG_LEN if is_opt else 0,
+                )
+                if res:
+                    rk = (res["symbol"].upper(), res["exchange"].upper())
+                    if rk not in seen_results:
+                        seen_results.add(rk)
+                        results.append(res)
+                    if from_cache:
+                        cached_hits += 1
+                    else:
+                        fetched_new = True
+            except Exception:
+                pass
 
     if fetched_new:
-        threading.Thread(target=_save_hist_cache, daemon=True).start()
+        _schedule_hist_save()
 
     # Sort: FRESH signals first, then READY FOR TRADE, then smallest gap_pct
     def _rank(r: dict[str, Any]) -> tuple[int, float]:
@@ -677,6 +896,9 @@ def scan_universe(universe: str = "banknifty_stocks", tf: str = "5m", force: boo
             if item["fresh"] or item["ready"]:
                 _dispatch_sp_alert(item)
 
+    with _HIST_LOCK:
+        is_refreshing = any(f"{e}:{s}:{tf}" in _REFRESHING_KEYS for s, e in targets)
+
     ist_now = (datetime.now(UTC) + _IST).strftime("%H:%M:%S")
     payload = {
         "universe": universe,
@@ -685,6 +907,7 @@ def scan_universe(universe: str = "banknifty_stocks", tf: str = "5m", force: boo
         "alerts_enabled": _ALERTS_ENABLED,
         "cached_count": cached_hits,
         "live_quotes": len(live_ltps),
+        "refreshing": is_refreshing,
         "total": len(results),
         "ready_count": sum(1 for r in results if r["ready"]),
         "buy_count": sum(1 for r in results if r["trend"] == "BUY"),
