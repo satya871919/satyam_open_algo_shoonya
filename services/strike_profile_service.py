@@ -41,6 +41,9 @@ one option chain fetch per expiry.
 """
 
 import math
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -50,6 +53,12 @@ from services.option_chain_service import get_option_chain
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+_EXPIRY_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="strike_prof")
+_CACHE_LOCK = threading.Lock()
+_PROFILE_CACHE: dict[tuple[str, str, tuple[str, ...], float | None], tuple[float, dict[str, Any]]] = {}
+_STRIKE_COUNT_HINT: dict[tuple[str, float | None], int] = {}
+_PROFILE_CACHE_TTL = 20.0
 
 INDIA_TZ = ZoneInfo("Asia/Kolkata")
 
@@ -231,24 +240,84 @@ def get_strike_profile(
         if not expiry_dates:
             return False, {"status": "error", "message": "Select at least one expiry."}, 400
 
+        cache_key = (underlying.upper(), exchange.upper(), tuple(expiry_dates), range_pct)
+        now_ts = time.time()
+        with _CACHE_LOCK:
+            cached_entry = _PROFILE_CACHE.get(cache_key)
+            if cached_entry and (now_ts - cached_entry[0]) < _PROFILE_CACHE_TTL:
+                return True, cached_entry[1], 200
+            strike_count = _STRIKE_COUNT_HINT.get((underlying.upper(), range_pct), DEFAULT_STRIKE_COUNT)
+
         spot: float | None = None
         expiries_out: list[dict[str, Any]] = []
         rows_by_expiry: list[dict[float, dict[str, Any]]] = []
         flip_legs: list[tuple[float, float, float, float, float, float]] = []
         all_strikes: set[float] = set()
-        strike_count = DEFAULT_STRIKE_COUNT
         server_ts = None
 
-        for index, expiry in enumerate(expiry_dates):
-            success, chain_response, status_code = get_option_chain(
+        # Fetch nearest expiry first to establish spot and exact strike window,
+        # then fetch all remaining expiries in parallel.
+        first_res = get_option_chain(
+            underlying=underlying,
+            exchange=exchange,
+            expiry_date=expiry_dates[0],
+            strike_count=strike_count,
+            api_key=api_key,
+            with_greeks=True,
+        )
+        chain_results: list[tuple[str, tuple[bool, dict[str, Any], int]]] = [(expiry_dates[0], first_res)]
+        first_ok, first_payload, first_status = first_res
+        if not first_ok:
+            return False, first_payload, first_status
+
+        spot = first_payload.get("underlying_ltp")
+        if not spot or spot <= 0:
+            return (
+                False,
+                {"status": "error", "message": "The underlying price is not available."},
+                404,
+            )
+        server_ts = first_payload.get("server_ts")
+        wanted = _strike_count_for_window(first_payload, spot, range_pct)
+        with _CACHE_LOCK:
+            _STRIKE_COUNT_HINT[(underlying.upper(), range_pct)] = wanted
+
+        if wanted > strike_count:
+            strike_count = wanted
+            ref_ok, ref_payload, ref_status = get_option_chain(
                 underlying=underlying,
                 exchange=exchange,
-                expiry_date=expiry,
+                expiry_date=expiry_dates[0],
                 strike_count=strike_count,
                 api_key=api_key,
                 with_greeks=True,
             )
+            if not ref_ok:
+                return False, ref_payload, ref_status
+            chain_results[0] = (expiry_dates[0], (ref_ok, ref_payload, ref_status))
+        else:
+            strike_count = wanted
 
+        if len(expiry_dates) > 1:
+            futs = [
+                (
+                    exp,
+                    _EXPIRY_POOL.submit(
+                        get_option_chain,
+                        underlying=underlying,
+                        exchange=exchange,
+                        expiry_date=exp,
+                        strike_count=strike_count,
+                        api_key=api_key,
+                        with_greeks=True,
+                    ),
+                )
+                for exp in expiry_dates[1:]
+            ]
+            for exp, fut in futs:
+                chain_results.append((exp, fut.result()))
+
+        for index, (expiry, (success, chain_response, status_code)) in enumerate(chain_results):
             if not success:
                 if is_broker_busy(status_code):
                     return False, chain_response, status_code
@@ -268,34 +337,6 @@ def get_strike_profile(
                 )
                 rows_by_expiry.append({})
                 continue
-
-            if spot is None:
-                spot = chain_response.get("underlying_ltp")
-                if not spot or spot <= 0:
-                    return (
-                        False,
-                        {"status": "error", "message": "The underlying price is not available."},
-                        404,
-                    )
-                server_ts = chain_response.get("server_ts")
-                # The first chain doubles as a probe for the strike step. When
-                # the window needs more strikes than it loaded, fetch it again.
-                wanted = _strike_count_for_window(chain_response, spot, range_pct)
-                if wanted > strike_count:
-                    strike_count = wanted
-                    success, refetched, status_code = get_option_chain(
-                        underlying=underlying,
-                        exchange=exchange,
-                        expiry_date=expiry,
-                        strike_count=strike_count,
-                        api_key=api_key,
-                        with_greeks=True,
-                    )
-                    if not success:
-                        return False, refetched, status_code
-                    chain_response = refetched
-                else:
-                    strike_count = wanted
 
             years = _expiry_years(chain_response)
             forward = chain_response.get("forward_price") or spot
@@ -393,21 +434,25 @@ def get_strike_profile(
 
         flip = find_gamma_flip(flip_legs, spot, strikes[0], strikes[-1])
 
+        result_payload = {
+            "status": "success",
+            "underlying": underlying,
+            "exchange": exchange,
+            "spot_price": _round(spot),
+            "as_of": server_ts or int(datetime.now(UTC).timestamp()),
+            "range_pct": range_pct,
+            "strikes": strikes,
+            "flip": _round(flip) if flip is not None else None,
+            "call_wall": call_wall,
+            "put_wall": put_wall,
+            "expiries": expiries_out,
+        }
+        with _CACHE_LOCK:
+            _PROFILE_CACHE[cache_key] = (time.time(), result_payload)
+
         return (
             True,
-            {
-                "status": "success",
-                "underlying": underlying,
-                "exchange": exchange,
-                "spot_price": _round(spot),
-                "as_of": server_ts or int(datetime.now(UTC).timestamp()),
-                "range_pct": range_pct,
-                "strikes": strikes,
-                "flip": _round(flip) if flip is not None else None,
-                "call_wall": call_wall,
-                "put_wall": put_wall,
-                "expiries": expiries_out,
-            },
+            result_payload,
             200,
         )
 
