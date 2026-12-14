@@ -8,19 +8,20 @@
 <style>
 :root{--bg:#edf0f3;--card:#fff;--ink:#141a26;--muted:#6b7385;--line:#d9dee6;--up:#2f9e5f;--upbg:#e7f5ec;--upmid:#9fd8b5;--down:#d6455d;--downbg:#fbe9ec;--downmid:#f0a9b5;--blue:#3b5bdb;--gold:#b7791f}
 *{box-sizing:border-box}
-html,body{margin:0;background:var(--bg);color:var(--ink);font:12px/1.35 "JetBrains Mono",ui-monospace,monospace}
+html{overflow-y:scroll;overflow-x:hidden}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:12px/1.35 "JetBrains Mono",ui-monospace,monospace}
 .cond{font-family:"Barlow Condensed",sans-serif}
 .up{color:var(--up)}.down{color:var(--down)}.muted{color:var(--muted)}
-header{display:flex;align-items:center;gap:14px;padding:12px 22px 6px}
+header{display:flex;align-items:center;gap:14px;padding:6px 18px 4px;flex:none}
 header h1{margin:0;font:700 19px "Barlow Condensed";letter-spacing:.6px}
 header .sub{color:var(--muted);font-size:11.5px}
 header .sp{flex:1}
 .live{font-size:11.5px;font-weight:700;display:flex;align-items:center;gap:6px}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--up);animation:pl 1.2s infinite}@keyframes pl{50%{opacity:.25}}
 header a{font-size:11.5px;border:1px solid var(--line);background:#fff;border-radius:6px;padding:4px 10px;color:var(--ink);text-decoration:none}
-main{padding:4px 22px 24px}
+main{flex:1;display:flex;flex-direction:column;padding:4px 18px 18px}
 /* index cards */
-.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;flex:none}
 .icard{background:var(--card);border:1px solid var(--upmid);border-radius:4px;position:relative;height:76px;overflow:hidden;cursor:pointer}
 .icard.neg{border-color:var(--downmid)}
 .icard canvas{position:absolute;left:0;top:0;width:100%;height:46px}
@@ -32,7 +33,7 @@ main{padding:4px 22px 24px}
 .tag{display:inline-block;font-size:9.5px;font-weight:700;border:1px solid currentColor;border-radius:3px;padding:0 5px;margin-top:2px;line-height:14px}
 .tag.bull{color:var(--up)}.tag.bear{color:var(--down)}.tag.choch.bull{color:#b7791f}.tag.choch.bear{color:#b7791f}
 /* stage */
-#stage{position:relative;height:640px;margin-top:6px}
+#stage{position:relative;flex:1;min-height:760px;margin-top:6px}
 #bg{position:absolute;inset:0;width:100%;height:100%}
 #fx{position:absolute;left:0;top:0;pointer-events:none}
 #beads{position:absolute;left:0;top:0;height:84px;cursor:pointer}
@@ -64,8 +65,27 @@ main{padding:4px 22px 24px}
 .tile.dim,.chip.dim{opacity:.25}
 .tile.hl{outline:2px solid var(--ink);z-index:3}
 .brk{position:absolute;border:1.5px solid var(--ink);pointer-events:none}
-#tip{position:fixed;pointer-events:none;background:#fff;border:1px solid var(--line);box-shadow:0 6px 20px rgba(20,26,38,.15);padding:7px 9px;font-size:10.5px;line-height:1.55;z-index:50;display:none;min-width:200px}
-#tip b{font:700 13px "Barlow Condensed";letter-spacing:.3px}
+#tip{position:fixed;pointer-events:none;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 32px rgba(20,26,38,.24);padding:11px 13px;font-size:11px;line-height:1.45;z-index:50;display:none;width:330px;max-width:calc(100vw - 24px)}
+#tip .tip-hd{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:5px}
+#tip .tip-sec{font-size:9.5px;font-weight:700;letter-spacing:.7px;color:var(--muted);text-transform:uppercase}
+#tip .tip-sym{font:700 20px "Barlow Condensed",sans-serif;letter-spacing:.4px;line-height:1.05;color:var(--ink)}
+#tip .tip-px{text-align:right;font-family:"JetBrains Mono",monospace}
+#tip .tip-ltp{font-size:15px;font-weight:700;color:var(--ink);line-height:1.1}
+#tip .tip-pct{font-size:11px;font-weight:700}
+#tip .tip-sum{font-size:10.5px;color:var(--muted);margin-bottom:7px;line-height:1.35}
+#tip .tip-rows{display:flex;flex-direction:column;gap:4px;padding:6px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+#tip .tip-row{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:10.5px}
+#tip .tip-k{display:flex;align-items:center;gap:6px;color:var(--muted);white-space:nowrap}
+#tip .tip-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--muted)}
+#tip .tip-dot.bull{background:var(--up)}#tip .tip-dot.bear{background:var(--down)}#tip .tip-dot.unk{background:var(--muted);opacity:.55}
+#tip .tip-v{font-weight:600;text-align:right;color:var(--ink)}
+#tip .tip-v.up{color:var(--up)}#tip .tip-v.down{color:var(--down)}#tip .tip-v.muted{color:var(--muted);font-weight:500}
+#tip .tip-ob{padding:7px 0 5px;border-bottom:1px solid var(--line)}
+#tip .tip-obh{font-size:9.5px;font-weight:700;letter-spacing:.7px;color:var(--muted);margin-bottom:4px;text-transform:uppercase}
+#tip .tip-obrow{display:flex;justify-content:space-between;gap:8px;font-size:10.5px;margin:2px 0}
+#tip .tip-note{font-size:9.5px;color:var(--muted);margin-top:6px;line-height:1.35}
+#tip .tip-foot{display:flex;justify-content:space-between;align-items:center;margin-top:5px;font-size:10px;color:var(--muted)}
+#tip .tip-src{font-weight:700;letter-spacing:.4px}
 .note{color:var(--muted);font-size:10.5px;margin-top:8px}
 @keyframes fu{0%{box-shadow:inset 0 0 0 2px var(--up)}100%{box-shadow:none}}@keyframes fd{0%{box-shadow:inset 0 0 0 2px var(--down)}100%{box-shadow:none}}
 .flash-up{animation:fu 1.2s}.flash-down{animation:fd 1.2s}
@@ -81,8 +101,37 @@ button.on{background:#eef2ff;border-color:var(--blue);color:var(--blue)}
 .lv h4{margin:10px 0 3px;font-size:10px;color:var(--muted);letter-spacing:.8px}
 .lv div{font-size:11.5px;margin:1px 0}
 .evs{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}.evs span{font-size:10.5px;border:1px solid var(--line);border-left:3px solid var(--blue);padding:1px 6px}
+.mstats{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:7px;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:rgba(128,128,128,.06);font-size:11px}
+.mstats span{display:inline-flex;align-items:center;gap:5px}
+.mstats span b{font-weight:700}
+.mstats .mdot{width:7px;height:7px;border-radius:50%;display:inline-block;background:var(--muted)}
+.mstats .mdot.bull{background:var(--up)}.mstats .mdot.bear{background:var(--down)}
+.mtoolbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center}
+.mtoolbar .mtitle{font-size:10.5px;font-weight:700;letter-spacing:.5px;color:var(--muted);text-transform:uppercase}
+.mtoolbar .mhint{font-size:10px;color:var(--muted);margin-left:auto}
+#mohlc{position:absolute;right:74px;top:8px;z-index:16;pointer-events:none;font:600 10.5px "JetBrains Mono",monospace;padding:3px 8px;border-radius:5px;background:rgba(17,17,22,.72);color:#e4e4e7;backdrop-filter:blur(4px);display:none;white-space:nowrap}
+.mlegend{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:7px;font-size:10px;font-weight:700;letter-spacing:.4px;color:var(--muted)}
+.mlegend .leg-i{display:inline-flex;align-items:center;gap:5px;cursor:pointer;padding:2px 6px;border-radius:4px;border:1px solid transparent;user-select:none}
+.mlegend .leg-i.on{color:var(--ink);border-color:var(--line);background:rgba(128,128,128,.08)}
+.mlegend .leg-sw{width:10px;height:3px;border-radius:2px;display:inline-block}
+.mcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:6px;margin-top:7px}
+.mcard{border:1px solid var(--line);border-radius:6px;padding:5px 8px;background:rgba(128,128,128,.04)}
+.mcard .mk{font-size:9.5px;font-weight:700;letter-spacing:.5px;color:var(--muted);text-transform:uppercase}
+.mcard .mv{font:700 12px "JetBrains Mono",monospace;color:var(--ink);margin-top:2px}
+.mcard .ms{font-size:9.5px;color:var(--muted);margin-top:1px}
 
 .tctl{display:inline-flex;gap:6px;margin-left:10px}.tctl select{font:600 11.5px Inter,sans-serif;border:1px solid var(--line);border-radius:6px;padding:3px 6px;background:#fff;color:var(--ink);cursor:pointer;max-width:230px;transition:border-color .15s}.tctl select:hover{border-color:#2563eb}
+.smbar{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:10px;margin-top:6px;padding:4px 10px;border:1px solid var(--line);border-radius:5px;background:var(--card)}
+.smbar .grp{display:inline-flex;align-items:center;gap:4px}
+.smbar label{font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.5px}
+.smbar select{font:600 11px "JetBrains Mono",monospace;border:1px solid var(--line);border-radius:4px;padding:3px 7px;background:var(--bg);color:var(--ink);cursor:pointer;outline:none}
+.smbar .pillbtn{font:600 11px "JetBrains Mono",monospace;border:1px solid var(--line);border-radius:4px;padding:3px 9px;background:transparent;color:var(--muted);cursor:pointer}
+.smbar .pillbtn.on{background:#2563eb;border-color:#3b82f6;color:#fff}
+.smbar .pillbtn.on.bull{background:#16a34a;border-color:#22c55e}
+.smbar .pillbtn.on.bear{background:#dc2626;border-color:#ef4444}
+.smbar .sp{flex:1}
+.smbar .replay-sm{display:inline-flex;align-items:center;gap:6px}
+.smbar .replay-sm input[type=range]{width:130px;accent-color:#2563eb;cursor:pointer}
 #tpanel{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:linear-gradient(180deg,#f7f9fd,#fff);margin-bottom:4px}
 #tpanel .tt{font-size:10px;color:var(--muted);letter-spacing:.6px;font-weight:700;display:flex;justify-content:space-between;gap:6px}
 #tpanel .tn{font-weight:700;font-size:12.5px;margin-top:3px}#tpanel .tn .muted{font-weight:500;font-size:11px}
@@ -153,10 +202,40 @@ button.on{background:#eef2ff;border-color:var(--blue);color:var(--blue)}
 <link rel="stylesheet" href="/api/market-lab/view/theme.css">
 </head>
 <body>
-<header><h1>SMART MONEY</h1><span class="sub">Every F&amp;O stock and NIFTY, BANKNIFTY, SENSEX: displacement, structure, zones and liquidity, live</span>
+<header><h1>SMART MONEY</h1><span class="sub">Nifty 500 &amp; F&amp;O stocks and NIFTY, BANKNIFTY, SENSEX: displacement, structure, zones and liquidity, live</span>
   <span class="sp"></span><a href="#sectormap" onclick="document.querySelector('#sector-host').scrollIntoView({behavior:'smooth'});return false">Sector map ↓</a><span class="live" id="live"><span class="dot"></span>LIVE · –</span></header>
 <main>
   <div class="cards" id="cards"></div>
+  <div class="smbar" id="smbar">
+    <div class="grp" id="fside">
+      <button type="button" class="pillbtn on" data-side="all">All <span id="fc_all">–</span></button>
+      <button type="button" class="pillbtn bull" data-side="bull">Bullish <span id="fc_bull">–</span></button>
+      <button type="button" class="pillbtn bear" data-side="bear">Bearish <span id="fc_bear">–</span></button>
+    </div>
+    <div class="grp">
+      <label for="fsec">SECTOR:</label>
+      <select id="fsec"><option value="ALL">All sectors</option></select>
+    </div>
+    <div class="grp">
+      <label for="fsort">SORT BY:</label>
+      <select id="fsort">
+        <option value="disp">Disp (Strongest)</option>
+        <option value="score">Setup score (High → Low)</option>
+        <option value="pct">Day % Change</option>
+        <option value="alpha">Symbol A–Z</option>
+      </select>
+    </div>
+    <span class="sp"></span>
+    <div class="grp replay-sm">
+      <button type="button" class="pillbtn" id="smplay" title="Replay today from 09:15">▶ Replay</button>
+      <input type="range" id="smslider" min="0" max="375" step="5" value="375" title="Slide through today's session">
+      <span id="smat" class="muted" style="font-size:10.5px;min-width:66px">Now · live</span>
+    </div>
+    <div class="grp" id="fchart">
+      <button type="button" class="pillbtn on" data-ct="candles">OHLC Candles</button>
+      <button type="button" class="pillbtn" data-ct="ladder">Ladder</button>
+    </div>
+  </div>
   <div id="stage">
     <canvas id="bg"></canvas>
     <canvas id="fx"></canvas>
@@ -166,13 +245,13 @@ button.on{background:#eef2ff;border-color:var(--blue);color:var(--blue)}
     <div id="chips"></div>
     <div id="tiles"><div class="half" id="hbull"></div><div class="half" id="hbear"></div></div>
   </div>
-  <div class="note">Lines: every F&amp;O stock's move since the open (green above, red below), indices dashed. Waterfall: every stock now, strongest at the top; the 20 strongest and 20 weakest connect to their tiles. Hover a line, a bar, a bead or a tile to follow one stock; hover a sector to see its stocks. Click to open its chart. Displacement = move since the open ÷ a normal day's range. Prices 2-3 s behind NSE (indices every 4 s, stocks every 12 s; Sensex 15 min late). A technical screen, not advice.</div>
 </main>
 <div id="tip"></div>
 <div id="modal"><div class="box" id="mbox">
-  <div class="mh"><div><h2 id="mname"></h2><div class="muted" id="msub"></div><div style="font-size:15px;font-weight:700;margin-top:3px" id="mprice"></div></div><button class="mbtn" id="mfs" title="Fullscreen / Expand Chart" style="margin-left:auto;margin-right:6px">⤢ Fullscreen</button><button id="mx">✕</button></div>
-  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><span id="mtfs"></span><span style="width:10px"></span><span id="mlay"></span><span class="tctl"><select id="tstrat" title="Whose trades are drawn"></select><select id="texit" title="Exit rule"><option value="">Default exit</option><option value="rr15">Target 1.5R</option><option value="rr2">Target 2R</option><option value="rr3">Target 3R</option><option value="trail">Trailing stop</option><option value="eod">Hold to 15:15</option></select></span></div>
-  <div class="mg"><div><div id="mcw"><div id="mc"></div><canvas id="mo"></canvas><button id="mcfs" type="button" title="Maximize Chart Only" style="position:absolute;right:68px;bottom:30px;z-index:16;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:6px;border:1px solid rgba(120,123,134,0.45);background:rgba(24,24,31,0.78);color:#fff;cursor:pointer;backdrop-filter:blur(4px);padding:0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg></button><button id="spLogoBtn" type="button" title="Open in SP Trading Shoonya Chart (with Drawings & SP Trades)" style="position:absolute;left:10px;bottom:30px;z-index:16;display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:7px;border:1px solid rgba(15,118,110,0.45);background:rgba(15,118,110,0.92);color:#fff;font:700 11px Inter,sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,0.22);backdrop-filter:blur(4px);"><span style="display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:4px;background:#fff;color:#0f766e;font-weight:900;font-size:9.5px;letter-spacing:-0.5px;">SP</span><span>SP Trading ↗</span></button></div><div class="evs" id="mev"></div><div id="rpt"></div></div><div class="lv"><div id="tpanel"></div><div id="mlv"></div></div></div>
+  <div class="mh"><div><h2 id="mname"></h2><div class="muted" id="msub"></div><div style="font-size:15px;font-weight:700;margin-top:3px" id="mprice"></div></div><div style="display:flex;align-items:center;gap:5px;margin-left:auto"><button id="mprev" title="Previous Stock (←)">‹</button><span id="mpos" class="muted" style="font-size:11px;min-width:48px;text-align:center">–</span><button id="mnext" title="Next Stock (→)">›</button><button class="mbtn" id="mfs" title="Fullscreen / Expand Chart">⤢ Fullscreen</button><button id="mx">✕</button></div></div>
+  <div class="mstats" id="mstats"></div>
+  <div class="mtoolbar"><span class="mtitle" id="mctitle">ORDER BLOCKS · 5-MINUTE CANDLES · TODAY</span><span id="mtfs"></span><span id="mctype" style="display:inline-flex;gap:4px"><button data-ct="normal" class="on">Candles</button><button data-ct="ha">Heikin-Ashi</button></span><button id="mzoomin" title="Zoom In">+</button><button id="mzoomout" title="Zoom Out">−</button><button id="mreset" title="Reset Zoom">Reset</button><span id="mlay"></span><span class="tctl"><select id="tstrat" title="Whose trades are drawn"></select><span id="spbot_cfg" style="display:none;align-items:center;gap:5px;font-size:10.5px"><label class="muted">Mult</label><input id="sp_mult" type="number" step="0.05" min="0.1" max="10" value="1.65" style="width:52px;padding:2px 4px;border-radius:4px;border:1px solid var(--line)"><label class="muted">ATR</label><input id="sp_atr" type="number" step="1" min="1" max="100" value="10" style="width:44px;padding:2px 4px;border-radius:4px;border:1px solid var(--line)"><label class="muted">Tgt</label><input id="sp_tgt" type="number" step="0.1" min="0.5" max="10" value="1.9" style="width:46px;padding:2px 4px;border-radius:4px;border:1px solid var(--line)"></span><select id="texit" title="Exit rule"><option value="">Default exit</option><option value="rr15">Target 1.5R</option><option value="rr2">Target 2R</option><option value="rr3">Target 3R</option><option value="trail">Trailing stop</option><option value="eod">Hold to 15:15</option></select></span><span class="mhint">Drag to pan · wheel or pinch to zoom · double-click to fit</span></div>
+  <div class="mg"><div><div id="mcw"><div id="mc"></div><canvas id="mo"></canvas><div id="mohlc"></div><button id="mcfs" type="button" title="Maximize Chart Only" style="position:absolute;right:68px;bottom:30px;z-index:16;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:6px;border:1px solid rgba(120,123,134,0.45);background:rgba(24,24,31,0.78);color:#fff;cursor:pointer;backdrop-filter:blur(4px);padding:0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg></button><button id="spLogoBtn" type="button" title="Open in SP Trading Shoonya Chart (with Drawings & SP Trades)" style="position:absolute;left:10px;bottom:30px;z-index:16;display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:7px;border:1px solid rgba(15,118,110,0.45);background:rgba(15,118,110,0.92);color:#fff;font:700 11px Inter,sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,0.22);backdrop-filter:blur(4px);"><span style="display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:4px;background:#fff;color:#0f766e;font-weight:900;font-size:9.5px;letter-spacing:-0.5px;">SP</span><span>SP Trading ↗</span></button></div><div class="mlegend" id="mlegend"></div><div class="mcards" id="mcards"></div><div class="evs" id="mev"></div><div id="rpt"></div></div><div class="lv"><div id="tpanel"></div><div id="mlv"></div></div></div>
   <div class="note">Scroll or pinch to zoom · drag to move · switch each layer above · the last candle updates live every 3 seconds.</div>
 </div></div>
 <script src="/api/market-lab/view/smart.js"></script>

@@ -61,12 +61,33 @@ GOT, LOCK = {}, threading.Lock()
 
 
 def fno_list():
-    q = urllib.parse.quote("SECURITIES IN F&O")
-    rows = M.get_json(f"https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol={q}")["data"]["data"]
-    return {r["symbol"]: {"name": (r.get("companyName") or r["symbol"]).title(), "open": r.get("open"), "high": r.get("dayHigh"),
-                          "low": r.get("dayLow"), "prev": r.get("previousClose"), "ltp": r.get("lastPrice"),
-                          "value_cr": round((r.get("totalTradedValue") or 0) / 1e7, 1), "ffmc": r.get("ffmc") or 0}
-            for r in rows if r.get("series") == "EQ"}
+    """Return Nifty 500 + F&O stocks (~500 symbols) with NSE market-watch fields."""
+    out = {}
+    for idx_name in ("NIFTY 500", "SECURITIES IN F&O"):
+        try:
+            q = urllib.parse.quote(idx_name)
+            rows = M.get_json(f"https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol={q}")["data"]["data"]
+            for r in rows:
+                if r.get("series") == "EQ" and r.get("symbol"):
+                    sym = r["symbol"]
+                    if sym not in out:
+                        out[sym] = {
+                            "name": (r.get("companyName") or sym).title(),
+                            "open": r.get("open"),
+                            "high": r.get("dayHigh"),
+                            "low": r.get("dayLow"),
+                            "prev": r.get("previousClose"),
+                            "ltp": r.get("lastPrice"),
+                            "value_cr": round((r.get("totalTradedValue") or 0) / 1e7, 1),
+                            "ffmc": r.get("ffmc") or 0,
+                        }
+        except Exception:
+            pass
+    # Fallback: ensure all ind_nifty500list.csv symbols are included even if NSE API drops one
+    for sym in (STATE.get("industry") or {}):
+        if sym not in out:
+            out[sym] = {"name": sym, "open": None, "high": None, "low": None, "prev": None, "ltp": None, "value_cr": 0, "ffmc": 0}
+    return out
 
 
 def industries():
@@ -186,7 +207,7 @@ def _shoonya_boost(stocks):
             return
         top_syms = [
             r["sym"]
-            for r in sorted(stocks.values(), key=lambda x: -(x.get("value_cr") or 0))[:80]
+            for r in sorted(stocks.values(), key=lambda x: -(x.get("value_cr") or 0))[:120]
         ]
         quotes = SB.fetch_multiquotes(top_syms)
         for sym, q in quotes.items():
@@ -319,7 +340,120 @@ def quote(sym):
     return {"ltp": m.get("regularMarketPrice"), "time": m.get("regularMarketTime"), "prev": m.get("chartPreviousClose"), "source": "yahoo"}
 
 
+_CHART_CACHE = {}
+_TIP_CACHE = {}
+
+
+def _vp_summary(df):
+    if df is None or len(df) == 0:
+        return None
+    sl = df.iloc[-120:]
+    lo, hi = float(sl["low"].min()), float(sl["high"].max())
+    if not (hi > lo):
+        return None
+    n_bins = 28
+    step = (hi - lo) / n_bins
+    bins = [{"lo": lo + i * step, "hi": lo + (i + 1) * step, "mid": lo + (i + 0.5) * step, "tot": 0.0} for i in range(n_bins)]
+    buy_v = 0.0
+    sell_v = 0.0
+    tot_v = 0.0
+    for _, r in sl.iterrows():
+        v = float(r.get("volume", 0) or 0)
+        tot_v += v
+        if float(r["close"]) >= float(r["open"]):
+            buy_v += v
+        else:
+            sell_v += v
+        idx = max(0, min(n_bins - 1, int(((float(r["close"]) - lo) / (hi - lo)) * n_bins)))
+        bins[idx]["tot"] += v
+    poc_i = max(range(n_bins), key=lambda i: bins[i]["tot"])
+    va_vol = bins[poc_i]["tot"]
+    l_i, r_i = poc_i, poc_i
+    while tot_v > 0 and va_vol < tot_v * 0.7 and (l_i > 0 or r_i < n_bins - 1):
+        lv = bins[l_i - 1]["tot"] if l_i > 0 else -1
+        rv = bins[r_i + 1]["tot"] if r_i < n_bins - 1 else -1
+        if lv >= rv and l_i > 0:
+            l_i -= 1
+            va_vol += lv
+        elif r_i < n_bins - 1:
+            r_i += 1
+            va_vol += rv
+        else:
+            break
+    last_c = float(sl["close"].iloc[-1])
+    buy_pct = round((buy_v / tot_v) * 100) if tot_v > 0 else 50
+    delta_cr = ((buy_v - sell_v) * last_c) / 1e7
+    return {"poc": round(bins[poc_i]["mid"], 2), "val": round(bins[l_i]["lo"], 2), "vah": round(bins[r_i]["hi"], 2),
+            "buy_pct": buy_pct, "delta_cr": round(delta_cr, 2)}
+
+
+def tip(sym):
+    """Fast hover-card summary for one symbol (cached 45s; tries Shoonya 3d then Yahoo 5d)."""
+    now = time.time()
+    cached = _TIP_CACHE.get(sym)
+    if cached and now - cached[0] < 45:
+        return cached[1]
+    ch_cached = _CHART_CACHE.get((sym, "5m"))
+    if ch_cached and now - ch_cached[0] < 45:
+        d = ch_cached[1]
+        r = d.get("read") or {}
+        c_df = pd.DataFrame(d["candles"]) if d.get("candles") else None
+        vp = _vp_summary(c_df)
+        res = {"sym": sym, "ltp": d.get("ltp"), "source": d.get("source", "live"), "vwap": r.get("vwap"),
+               "order_blocks": r.get("order_blocks") or [], **(vp or {})}
+        _TIP_CACHE[sym] = (now, res)
+        return res
+    y = INDICES.get(sym, sym if sym.startswith("^") else sym + ".NS")
+    df = None
+    ltp = None
+    source = "yahoo"
+    try:
+        from market_lab import shoonya_bridge as SB
+
+        sdf = SB.fetch_history(sym, "5m", lookback_days=3)
+        if sdf is not None and len(sdf) >= 5:
+            df = sdf
+            ltp = float(df["close"].iloc[-1])
+            source = "shoonya"
+    except Exception:
+        df = None
+    if df is None:
+        try:
+            d = M.get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(y)}?interval=5m&range=5d", 6)["chart"]["result"][0]
+            o = d["indicators"]["quote"][0]
+            df = pd.DataFrame({k: o[k] for k in ("open", "high", "low", "close", "volume")},
+                              index=pd.to_datetime(d["timestamp"], unit="s", utc=True)).dropna(subset=["open", "high", "low", "close"])
+            df["volume"] = df["volume"].fillna(0)
+            ltp = d["meta"].get("regularMarketPrice")
+        except Exception:
+            df = None
+    if df is None or len(df) < 5:
+        with LOCK:
+            st = STATE["stocks"].get(sym) or {}
+        bars = st.get("bars") or []
+        vp = None
+        if len(bars) >= 3:
+            b_df = pd.DataFrame(bars, columns=["open", "high", "low", "close"])
+            b_df["volume"] = 1.0
+            vp = _vp_summary(b_df)
+        return {"sym": sym, "ltp": st.get("ltp"), "source": "live", "vwap": None,
+                "order_blocks": [st["read"]["ob"]] if st.get("read") and st["read"].get("ob") else [],
+                **(vp or {})}
+    rd = smc.read(df, 2, None) if len(df) >= 30 else None
+    vp = _vp_summary(df)
+    res = {"sym": sym, "ltp": ltp or float(df["close"].iloc[-1]), "source": source,
+           "vwap": rd.get("vwap") if rd else None,
+           "order_blocks": (rd.get("order_blocks") or []) if rd else [],
+           **(vp or {})}
+    _TIP_CACHE[sym] = (now, res)
+    return res
+
+
 def chart(sym, tf="5m"):
+    now = time.time()
+    cached = _CHART_CACHE.get((sym, tf))
+    if cached and now - cached[0] < 15:
+        return cached[1]
     y = INDICES.get(sym, sym if sym.startswith("^") else sym + ".NS")
     df = None
     ltp = None
@@ -341,12 +475,15 @@ def chart(sym, tf="5m"):
         df = None
 
     if df is None:
-        rng = {"1m": "5d", "5m": "1mo", "15m": "60d", "60m": "2y", "1d": "5y"}[tf]
-        d = M.get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(y)}?interval={tf}&range={rng}")["chart"]["result"][0]
+        y_tf = "1m" if tf == "3m" else tf
+        rng = {"1m": "5d", "5m": "1mo", "15m": "60d", "60m": "2y", "1d": "5y"}.get(y_tf, "1mo")
+        d = M.get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(y)}?interval={y_tf}&range={rng}")["chart"]["result"][0]
         o = d["indicators"]["quote"][0]
         df = pd.DataFrame({k: o[k] for k in ("open", "high", "low", "close", "volume")},
                           index=pd.to_datetime(d["timestamp"], unit="s", utc=True)).dropna(subset=["open", "high", "low", "close"])
         df["volume"] = df["volume"].fillna(0)
+        if tf == "3m" and len(df):
+            df = df.resample("3min").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna(subset=["open", "high", "low", "close"])
         m = d["meta"]
         ltp = m.get("regularMarketPrice")
         prev = m.get("chartPreviousClose")
@@ -358,9 +495,11 @@ def chart(sym, tf="5m"):
         except Exception:
             pass
     rd = smc.read(df, 2 if tf in ("1m", "5m") else 3, daily) if len(df) >= 30 else None
-    return {"sym": sym, "tf": tf, "ltp": ltp, "prev": prev, "source": source,
-            "candles": [{"time": int(t.timestamp()), "open": float(r.open), "high": float(r.high), "low": float(r.low), "close": float(r.close), "volume": float(r.volume)}
-                        for t, r in df.iterrows()], "read": rd}
+    out = {"sym": sym, "tf": tf, "ltp": ltp, "prev": prev, "source": source,
+           "candles": [{"time": int(t.timestamp()), "open": float(r.open), "high": float(r.high), "low": float(r.low), "close": float(r.close), "volume": float(r.volume)}
+                       for t, r in df.iterrows()], "read": rd}
+    _CHART_CACHE[(sym, tf)] = (now, out)
+    return out
 
 
 def run(log=print):
@@ -369,9 +508,10 @@ def run(log=print):
         try:
             today = M.now_ist().date()
             if last["day"] != today:
-                STATE["industry"], STATE["meta"] = industries(), fno_list()
+                STATE["industry"] = industries()
+                STATE["meta"] = fno_list()
                 last.update(day=today, nse=time.time())
-                log(f"{len(STATE['meta'])} F&O stocks; loading daily levels")
+                log(f"{len(STATE['meta'])} Nifty500/F&O stocks; loading daily levels")
                 STATE["daily_idx"] = {}
                 for k, y in INDICES.items():
                     try:
@@ -388,7 +528,7 @@ def run(log=print):
                     log(f"NSE list: {e}")
                 last["nse"] = time.time()
             slow = time.time() < STATE["slow_until"]
-            every = 5 if live and not slow else 60 if live else 300
+            every = 8 if live and not slow else 60 if live else 300
             if time.time() - last["stocks"] >= every:
                 st = time.time() - last["struct"] >= 60
                 cycle(True, st)

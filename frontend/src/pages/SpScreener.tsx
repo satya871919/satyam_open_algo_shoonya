@@ -2,9 +2,13 @@ import {
   Bell,
   BellOff,
   CandlestickChart,
+  ChevronDown,
+  LayoutGrid,
   RefreshCw,
   Send,
+  SlidersHorizontal,
   Star,
+  Table2,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react'
@@ -31,7 +35,8 @@ type UniverseId =
 interface ScreenerItem {
   symbol: string
   exchange: string
-  instrument_type?: 'INDEX' | 'EQUITY' | 'CALL' | 'PUT'
+  instrument_type?: 'INDEX' | 'EQUITY' | 'CALL' | 'PUT' | 'FUT'
+  sector?: string
   tf: string
   trend: 'BUY' | 'SELL'
   status: string
@@ -40,6 +45,9 @@ interface ScreenerItem {
   breakout?: string
   entry_time?: string
   ltp: number
+  change_pct?: number
+  score?: number
+  spark?: Array<[number, number, number, number]>
   entry: number
   pnl: number
   sl: number
@@ -53,6 +61,7 @@ interface ScreenerItem {
   _bar_high?: number
   _bar_low?: number
   _ha_open?: number
+  _ref_close?: number
 }
 
 interface ScanResponse {
@@ -92,6 +101,76 @@ const STAR_KEY = 'sp_screener_starred_v1'
 const UNIVERSE_KEY = 'sp_screener_universe_v1'
 const TF_MAP_KEY = 'sp_screener_tf_map_v1'
 const FILTER_KEY = 'sp_screener_filter_v1'
+const VIEW_KEY = 'sp_screener_view_v1'
+
+type ViewMode = 'table' | 'cards'
+type SortMode = 'default' | 'score' | 'gainers' | 'losers'
+
+function MiniCandleSvg({
+  bars,
+  sl,
+}: {
+  bars?: Array<[number, number, number, number]>
+  sl?: number
+}) {
+  if (!bars || bars.length < 2) {
+    return (
+      <div className="h-[54px] flex items-center justify-center text-[10px] text-muted-foreground/60">
+        No bars
+      </div>
+    )
+  }
+  const w = 220
+  const h = 54
+  const padY = 4
+  let lo = Infinity
+  let hi = -Infinity
+  for (const b of bars) {
+    if (b[2] < lo) lo = b[2]
+    if (b[1] > hi) hi = b[1]
+  }
+  if (sl != null && Number.isFinite(sl) && sl > 0) {
+    lo = Math.min(lo, sl)
+    hi = Math.max(hi, sl)
+  }
+  const span = Math.max(hi - lo, 0.01)
+  const yOf = (p: number) => padY + ((hi - p) / span) * (h - padY * 2)
+  const step = w / bars.length
+  const bw = Math.max(2.5, step * 0.58)
+  const slY = sl != null && Number.isFinite(sl) ? yOf(sl) : null
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-[54px] overflow-visible">
+      {slY != null && (
+        <line
+          x1={0}
+          x2={w}
+          y1={slY}
+          y2={slY}
+          stroke="#f59e0b"
+          strokeOpacity={0.55}
+          strokeWidth={1}
+          strokeDasharray="3 3"
+        />
+      )}
+      {bars.map((b, idx) => {
+        const [o, high, low, c] = b
+        const up = c >= o
+        const col = up ? '#10b981' : '#f43f5e'
+        const cx = idx * step + step * 0.5
+        const top = yOf(Math.max(o, c))
+        const bot = yOf(Math.min(o, c))
+        const bodyH = Math.max(1.5, bot - top)
+        return (
+          <g key={idx}>
+            <line x1={cx} x2={cx} y1={yOf(high)} y2={yOf(low)} stroke={col} strokeWidth={1} />
+            <rect x={cx - bw * 0.5} y={top} width={bw} height={bodyH} rx={0.6} fill={col} />
+          </g>
+        )
+      })}
+    </svg>
+  )
+}
 
 type TfId = '3m' | '5m' | '15m' | '30m'
 const VALID_UNIVERSES = new Set<UniverseId>(CATEGORIES.map((c) => c.id))
@@ -151,21 +230,55 @@ export default function SpScreener() {
     return defaultTfForUniverse(universe)
   })
 
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    try {
+      const saved = localStorage.getItem(VIEW_KEY)
+      if (saved === 'cards' || saved === 'table') return saved
+    } catch {
+      // ignore
+    }
+    return 'table'
+  })
+  const [sectorFilter, setSectorFilter] = useState<string>('ALL')
+  const [sortBy, setSortBy] = useState<SortMode>('default')
+
   useEffect(() => {
     try {
       localStorage.setItem(UNIVERSE_KEY, universe)
       localStorage.setItem(FILTER_KEY, filter)
+      localStorage.setItem(VIEW_KEY, viewMode)
     } catch {
       // ignore storage errors
     }
     setSearchParams({ universe, tf, filter }, { replace: true })
-  }, [universe, tf, filter, setSearchParams])
+  }, [universe, tf, filter, viewMode, setSearchParams])
   const [data, setData] = useState<ScanResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [alertsOn, setAlertsOn] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
   const [wsLive, setWsLive] = useState(false)
+  const [strategyMenuOpen, setStrategyMenuOpen] = useState(false)
+  const [spSettingsOpen, setSpSettingsOpen] = useState(false)
+  const [spCfg, setSpCfg] = useState<{
+    mode: 'auto' | 'custom'
+    atr_mult: string
+    atr_period: string
+    target_mult: string
+  }>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('sp_screener_bot_cfg') || '{}')
+      return {
+        mode: raw.mode === 'custom' ? 'custom' : 'auto',
+        atr_mult: raw.atr_mult || '1.65',
+        atr_period: raw.atr_period || '10',
+        target_mult: raw.target_mult || '1.9',
+      }
+    } catch {
+      return { mode: 'auto', atr_mult: '1.65', atr_period: '10', target_mult: '1.9' }
+    }
+  })
+  const [spDraft, setSpDraft] = useState(spCfg)
   const [starred, setStarred] = useState<Record<string, boolean>>(() => {
     try {
       return JSON.parse(localStorage.getItem(STAR_KEY) || '{}')
@@ -201,8 +314,12 @@ export default function SpScreener() {
       if (!silent) setError(null)
       try {
         const quotesParam = force || includeQuotes ? '1' : '0'
+        const spParams =
+          spCfg.mode === 'custom'
+            ? `&atr_mult=${encodeURIComponent(spCfg.atr_mult)}&atr_period=${encodeURIComponent(spCfg.atr_period)}&target_mult=${encodeURIComponent(spCfg.target_mult)}`
+            : ''
         const res = await fetch(
-          `/api/sp-screener/scan?universe=${universe}&tf=${tf}&force=${force ? '1' : '0'}&quotes=${quotesParam}`,
+          `/api/sp-screener/scan?universe=${universe}&tf=${tf}&force=${force ? '1' : '0'}&quotes=${quotesParam}${spParams}`,
           { credentials: 'include' }
         )
         const json = (await res.json()) as ScanResponse
@@ -335,6 +452,7 @@ export default function SpScreener() {
                   const isBuy = it.trend === 'BUY'
                   let haClose = ltp
                   let haSrc = ltp
+                  let nextSpark = it.spark
                   if (
                     it._bar_open != null &&
                     it._bar_high != null &&
@@ -347,7 +465,22 @@ export default function SpScreener() {
                     const haHigh = Math.max(bHigh, it._ha_open, haClose)
                     const haLow = Math.min(bLow, it._ha_open, haClose)
                     haSrc = (it._ha_open + haHigh + haLow + haClose) * 0.25
+                    if (it.spark && it.spark.length > 0) {
+                      nextSpark = [
+                        ...it.spark.slice(0, -1),
+                        [
+                          Number(it._ha_open.toFixed(2)),
+                          Number(haHigh.toFixed(2)),
+                          Number(haLow.toFixed(2)),
+                          Number(haClose.toFixed(2)),
+                        ],
+                      ]
+                    }
                   }
+                  const change_pct =
+                    it._ref_close && it._ref_close > 0
+                      ? ((ltp - it._ref_close) / it._ref_close) * 100
+                      : it.change_pct
                   const pnl = isBuy ? haClose - it.entry : it.entry - haClose
                   const signal_gap = Math.abs(haSrc - it.sl)
                   const gap_pct = haSrc > 0 ? (signal_gap / haSrc) * 100 : it.gap_pct
@@ -361,6 +494,8 @@ export default function SpScreener() {
                   return {
                     ...it,
                     ltp: Number(ltp.toFixed(2)),
+                    change_pct: change_pct != null ? Number(change_pct.toFixed(2)) : it.change_pct,
+                    spark: nextSpark,
                     pnl: Number(pnl.toFixed(2)),
                     signal_gap: Number(signal_gap.toFixed(2)),
                     gap_pct: Number(gap_pct.toFixed(2)),
@@ -448,6 +583,21 @@ export default function SpScreener() {
     }
   }
 
+  const availableSectors = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const it of data?.items ?? []) {
+      const sec = it.sector || 'Other'
+      counts[sec] = (counts[sec] || 0) + 1
+    }
+    return Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  }, [data?.items])
+
+  useEffect(() => {
+    if (sectorFilter !== 'ALL' && !availableSectors.some(([s]) => s === sectorFilter)) {
+      setSectorFilter('ALL')
+    }
+  }, [availableSectors, sectorFilter])
+
   const sortedItems = useMemo(() => {
     let items = [...(data?.items ?? [])]
     if (filter === 'ready') items = items.filter((i) => i.ready)
@@ -455,19 +605,34 @@ export default function SpScreener() {
     else if (filter === 'buy') items = items.filter((i) => i.trend === 'BUY')
     else if (filter === 'sell') items = items.filter((i) => i.trend === 'SELL')
 
+    if (sectorFilter !== 'ALL') {
+      items = items.filter((i) => (i.sector || 'Other') === sectorFilter)
+    }
+
     items.sort((a, b) => {
       const sa = starred[`${a.exchange}:${a.symbol}`] ? 1 : 0
       const sb = starred[`${b.exchange}:${b.symbol}`] ? 1 : 0
       if (sa !== sb) return sb - sa
 
-      const ia = a.instrument_type === 'INDEX' || a.exchange.endsWith('_INDEX') ? 1 : 0
-      const ib = b.instrument_type === 'INDEX' || b.exchange.endsWith('_INDEX') ? 1 : 0
-      if (ia !== ib) return ib - ia
+      if (sortBy === 'score') {
+        const diff = (b.score ?? 0) - (a.score ?? 0)
+        if (diff !== 0) return diff
+      } else if (sortBy === 'gainers') {
+        const diff = (b.change_pct ?? 0) - (a.change_pct ?? 0)
+        if (diff !== 0) return diff
+      } else if (sortBy === 'losers') {
+        const diff = (a.change_pct ?? 0) - (b.change_pct ?? 0)
+        if (diff !== 0) return diff
+      } else {
+        const ia = a.instrument_type === 'INDEX' || a.exchange.endsWith('_INDEX') ? 1 : 0
+        const ib = b.instrument_type === 'INDEX' || b.exchange.endsWith('_INDEX') ? 1 : 0
+        if (ia !== ib) return ib - ia
+      }
 
       return a.symbol.localeCompare(b.symbol)
     })
     return items
-  }, [data, starred, filter])
+  }, [data, starred, filter, sectorFilter, sortBy])
 
   const activeCatLabel = CATEGORIES.find((c) => c.id === universe)?.label ?? 'SP SCREENER'
   const isOptionsTab =
@@ -480,6 +645,148 @@ export default function SpScreener() {
     () => sortedItems.filter((i) => i.instrument_type === 'PUT' || i.symbol.endsWith('PE')),
     [sortedItems]
   )
+
+  const renderCards = (rows: ScreenerItem[]) => {
+    if (error) {
+      return (
+        <Card className="p-6 text-center text-sm text-rose-500">Error: {error}</Card>
+      )
+    }
+    if (rows.length === 0) {
+      return (
+        <Card className="p-8 text-center text-xs text-muted-foreground">
+          {loading ? 'Loading SP BOT Screener...' : 'No instruments found in this category.'}
+        </Card>
+      )
+    }
+    return (
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+        {rows.map((item) => {
+          const k = `${item.exchange}:${item.symbol}`
+          const isStar = Boolean(starred[k])
+          const isBuy = item.trend === 'BUY'
+          const dir = ltpDir[k]
+          const chg = item.change_pct ?? 0
+          return (
+            <Card
+              key={k}
+              className={cn(
+                'p-2.5 space-y-2 border transition-colors bg-card/80',
+                item.fresh
+                  ? isBuy
+                    ? 'border-emerald-500/60'
+                    : 'border-rose-500/60'
+                  : 'border-border/80'
+              )}
+            >
+              <div className="flex items-start justify-between gap-1.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={(e) => toggleStar(k, e)}
+                      className={cn(
+                        'hover:scale-110 transition-transform shrink-0',
+                        isStar ? 'text-amber-400' : 'text-muted-foreground/40 hover:text-amber-400'
+                      )}
+                    >
+                      <Star className={cn('h-3.5 w-3.5', isStar && 'fill-amber-400')} />
+                    </button>
+                    <span className="font-bold text-xs truncate">{item.symbol}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-0.5 pl-5">
+                    {item.sector && (
+                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-muted text-muted-foreground font-medium">
+                        {item.sector}
+                      </span>
+                    )}
+                    {item.score != null && (
+                      <span className="text-[10px] font-mono text-amber-400 font-semibold">
+                        Score {item.score}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border',
+                      isBuy
+                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35'
+                        : 'bg-rose-500/15 text-rose-400 border-rose-500/35'
+                    )}
+                  >
+                    {item.trend}
+                    <span className={cn('w-1.5 h-1.5 rounded-full', isBuy ? 'bg-emerald-400' : 'bg-rose-400')} />
+                  </span>
+                  <Link
+                    to={chartHref(item.symbol, item.exchange)}
+                    title={`Open ${item.symbol} Chart`}
+                    className="inline-flex items-center justify-center h-6 w-6 rounded border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    <CandlestickChart className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+              </div>
+
+              <div className="flex items-baseline justify-between gap-2 px-0.5">
+                <div className="flex items-baseline gap-1.5">
+                  <span
+                    className={cn(
+                      'font-mono font-bold text-sm tabular-nums',
+                      dir === 'up' ? 'text-emerald-400' : dir === 'down' ? 'text-rose-400' : ''
+                    )}
+                  >
+                    ₹{item.ltp.toFixed(2)}
+                  </span>
+                  <span
+                    className={cn(
+                      'font-mono text-[11px] font-semibold tabular-nums',
+                      chg >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    )}
+                  >
+                    {chg >= 0 ? '+' : ''}
+                    {chg.toFixed(2)}%
+                  </span>
+                </div>
+                <div
+                  className={cn(
+                    'font-mono text-[11px] font-bold tabular-nums',
+                    item.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  )}
+                >
+                  P/L {item.pnl >= 0 ? '+' : ''}
+                  {item.pnl.toFixed(2)}
+                </div>
+              </div>
+
+              <div className="rounded border border-border/50 bg-background/50 px-1.5 py-1">
+                <MiniCandleSvg bars={item.spark} sl={item.sl} />
+              </div>
+
+              <div className="grid grid-cols-3 gap-1 text-[10px] font-mono pt-0.5">
+                <div>
+                  <div className="text-muted-foreground">ENTRY</div>
+                  <div className="font-semibold">₹{item.entry.toFixed(2)}</div>
+                </div>
+                <div className="text-center">
+                  <div className="text-muted-foreground">{isBuy ? 'NEXT SELL' : 'NEXT BUY'}</div>
+                  <div className="font-semibold text-amber-400">₹{item.next_flip_price.toFixed(2)}</div>
+                </div>
+                <div className="text-right">
+                  <div className="text-muted-foreground">TARGET</div>
+                  <div className="font-semibold text-cyan-400">₹{item.target.toFixed(2)}</div>
+                </div>
+              </div>
+            </Card>
+          )
+        })}
+      </div>
+    )
+  }
+
+  const renderView = (rows: ScreenerItem[]) =>
+    viewMode === 'cards' ? renderCards(rows) : renderTable(rows)
 
   const renderTable = (rows: ScreenerItem[]) => (
     <Card className="overflow-x-auto">
@@ -514,7 +821,7 @@ export default function SpScreener() {
               const isBuy = item.trend === 'BUY'
               const isStarred = Boolean(starred[key])
               const tickDir = ltpDir[key]
-              const isAlertGap = item.gap_pct <= 0.35
+              const isAlertGap = item.signal_gap <= 5.5
               return (
                 <tr key={key} className="hover:bg-muted/40 transition-colors">
                   <td className="py-1.5 px-2 text-center cursor-pointer" onClick={(e) => toggleStar(key, e)}>
@@ -635,6 +942,7 @@ export default function SpScreener() {
                 type="button"
                 onClick={() => {
                   setUniverse(c.id)
+                  setFilter('all')
                   const savedTf = tfMap[c.id]
                   setTf(savedTf && VALID_TFS.has(savedTf) ? savedTf : defaultTfForUniverse(c.id))
                 }}
@@ -691,6 +999,32 @@ export default function SpScreener() {
               </button>
             ))}
           </div>
+          <div className="flex items-center rounded border bg-background p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              title="Table View"
+              className={cn(
+                'px-2 py-0.5 text-[11px] rounded font-semibold inline-flex items-center gap-1',
+                viewMode === 'table' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'
+              )}
+            >
+              <Table2 className="h-3 w-3" />
+              Table
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              title="Visual Cards View"
+              className={cn(
+                'px-2 py-0.5 text-[11px] rounded font-semibold inline-flex items-center gap-1',
+                viewMode === 'cards' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'
+              )}
+            >
+              <LayoutGrid className="h-3 w-3" />
+              Cards
+            </button>
+          </div>
           <Button
             size="sm"
             variant={alertsOn ? 'default' : 'outline'}
@@ -704,6 +1038,122 @@ export default function SpScreener() {
             <Send className="h-3 w-3" />
             Test
           </Button>
+          <div className="relative">
+            <Button
+              size="sm"
+              variant={spCfg.mode === 'custom' ? 'default' : 'outline'}
+              onClick={() => setStrategyMenuOpen((v) => !v)}
+              className="h-7 px-2.5 text-[11px] gap-1"
+            >
+              <SlidersHorizontal className="h-3 w-3" />
+              Strategy
+              <ChevronDown className="h-3 w-3 opacity-70" />
+            </Button>
+            {strategyMenuOpen && (
+              <div className="absolute right-0 mt-1 w-56 rounded-md border bg-popover p-1 shadow-lg z-40">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStrategyMenuOpen(false)
+                    setSpDraft(spCfg)
+                    setSpSettingsOpen(true)
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded text-left text-xs hover:bg-accent"
+                >
+                  <span className="font-bold text-amber-400">⚡ SP BOT</span>
+                  <span className="text-[10px] text-muted-foreground">
+                    {spCfg.mode === 'custom'
+                      ? `${spCfg.atr_mult} · ATR ${spCfg.atr_period} · ${spCfg.target_mult}R`
+                      : 'Auto · Settings'}
+                  </span>
+                </button>
+              </div>
+            )}
+            {spSettingsOpen && (
+              <div className="absolute right-0 mt-1 w-64 rounded-md border border-amber-500/40 bg-popover p-2.5 shadow-xl z-50 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-amber-400 text-[11px]">⚡ SP BOT Settings</span>
+                  <span className="text-[10px] text-muted-foreground">
+                    {spDraft.mode === 'auto' ? 'Auto' : 'Custom'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-muted-foreground">Mult</span>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.1"
+                      max="10"
+                      value={spDraft.atr_mult}
+                      onChange={(e) => setSpDraft((d) => ({ ...d, mode: 'custom', atr_mult: e.target.value }))}
+                      className="h-7 w-full rounded border bg-background px-1.5 text-xs font-mono"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-muted-foreground">ATR</span>
+                    <input
+                      type="number"
+                      step="1"
+                      min="1"
+                      max="100"
+                      value={spDraft.atr_period}
+                      onChange={(e) => setSpDraft((d) => ({ ...d, mode: 'custom', atr_period: e.target.value }))}
+                      className="h-7 w-full rounded border bg-background px-1.5 text-xs font-mono"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-muted-foreground">Target R</span>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0.5"
+                      max="10"
+                      value={spDraft.target_mult}
+                      onChange={(e) => setSpDraft((d) => ({ ...d, mode: 'custom', target_mult: e.target.value }))}
+                      className="h-7 w-full rounded border bg-background px-1.5 text-xs font-mono"
+                    />
+                  </label>
+                </div>
+                <div className="flex items-center justify-end gap-1 pt-0.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-6 px-2 text-[10px]"
+                    onClick={() => {
+                      const next = { mode: 'auto' as const, atr_mult: '1.65', atr_period: '10', target_mult: '1.9' }
+                      setSpCfg(next)
+                      setSpDraft(next)
+                      try { localStorage.setItem('sp_screener_bot_cfg', JSON.stringify(next)) } catch {}
+                      setSpSettingsOpen(false)
+                    }}
+                  >
+                    Auto
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="h-6 px-2 text-[10px]"
+                    onClick={() => {
+                      const next = { ...spDraft, mode: 'custom' as const }
+                      setSpCfg(next)
+                      try { localStorage.setItem('sp_screener_bot_cfg', JSON.stringify(next)) } catch {}
+                      setSpSettingsOpen(false)
+                    }}
+                  >
+                    Apply
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-1.5 text-[10px]"
+                    onClick={() => setSpSettingsOpen(false)}
+                  >
+                    ✕
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
           <Button
             size="sm"
             variant="secondary"
@@ -749,31 +1199,76 @@ export default function SpScreener() {
         </div>
       </div>
 
-      {/* Filter Pills (All / Ready for Trade / Fresh Breakouts / BUY / SELL) */}
-      <div className="flex flex-wrap items-center gap-1.5 px-1">
-        {(
-          [
-            ['all', 'All'],
-            ['ready', 'Ready for Trade'],
-            ['fresh', 'Fresh Breakouts'],
-            ['buy', 'BUY Active'],
-            ['sell', 'SELL Active'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setFilter(id)}
-            className={cn(
-              'px-2.5 py-0.5 rounded-full text-[11px] font-medium border transition-colors',
-              filter === id
-                ? 'bg-primary text-primary-foreground border-primary'
-                : 'bg-card text-muted-foreground hover:text-foreground'
-            )}
+      {/* Bullish / Bearish Breadth Bar */}
+      {(data?.total ?? 0) > 0 && (
+        <div className="px-1">
+          <div className="h-1.5 w-full rounded-full overflow-hidden bg-muted flex">
+            <div
+              className="bg-emerald-500 transition-all duration-300"
+              style={{ width: `${((data?.buy_count ?? 0) / Math.max(1, data?.total ?? 1)) * 100}%` }}
+            />
+            <div
+              className="bg-rose-500 transition-all duration-300"
+              style={{ width: `${((data?.sell_count ?? 0) / Math.max(1, data?.total ?? 1)) * 100}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Filter Pills + Sector Filter + Sort Selector */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ['all', 'All'],
+              ['ready', 'Ready for Trade'],
+              ['fresh', 'Fresh Breakouts'],
+              ['buy', 'BUY Active'],
+              ['sell', 'SELL Active'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setFilter(id)}
+              className={cn(
+                'px-2.5 py-0.5 rounded-full text-[11px] font-medium border transition-colors',
+                filter === id
+                  ? 'bg-primary text-primary-foreground border-primary'
+                  : 'bg-card text-muted-foreground hover:text-foreground'
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {availableSectors.length > 1 && (
+            <select
+              value={sectorFilter}
+              onChange={(e) => setSectorFilter(e.target.value)}
+              className="h-6 rounded border bg-card px-2 text-[11px] font-medium text-foreground outline-none"
+            >
+              <option value="ALL">Sector: All ({data?.total ?? 0})</option>
+              {availableSectors.map(([sec, cnt]) => (
+                <option key={sec} value={sec}>
+                  {sec} ({cnt})
+                </option>
+              ))}
+            </select>
+          )}
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as SortMode)}
+            className="h-6 rounded border bg-card px-2 text-[11px] font-medium text-foreground outline-none"
           >
-            {label}
-          </button>
-        ))}
+            <option value="default">Sort: Index + A–Z</option>
+            <option value="score">Sort: Setup Score</option>
+            <option value="gainers">Sort: Top Gainers %</option>
+            <option value="losers">Sort: Top Losers %</option>
+          </select>
+        </div>
       </div>
 
       {isOptionsTab ? (
@@ -788,7 +1283,7 @@ export default function SpScreener() {
                 {ceItems.filter((r) => r.trend === 'SELL').length}
               </span>
             </div>
-            {renderTable(ceItems)}
+            {renderView(ceItems)}
           </div>
           <div className="space-y-2">
             <div className="flex items-center justify-between px-1">
@@ -800,11 +1295,11 @@ export default function SpScreener() {
                 {peItems.filter((r) => r.trend === 'SELL').length}
               </span>
             </div>
-            {renderTable(peItems)}
+            {renderView(peItems)}
           </div>
         </div>
       ) : (
-        renderTable(sortedItems)
+        renderView(sortedItems)
       )}
       </div>
     </div>

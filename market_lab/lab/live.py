@@ -98,6 +98,119 @@ def _walk(g, ie, s, e, r, xe, mode):
     return xe, C[xe], "15:15 exit", tgt
 
 
+def sp_bot_trades(sym, tf="5m", atr_mult=1.65, atr_period=10.0, target_mult=1.9, exit_mode=None):
+    """Run SP BOT (Heikin-Ashi + ATR Trailing Stop) on the chart's exact candles."""
+    from market_lab.sm import feed as SM_FEED
+    from services.sp_screener_service import _calc_rma, _step_tstop
+
+    ch = SM_FEED.chart(sym, tf)
+    candles = ch.get("candles") or []
+    if len(candles) < 10:
+        return {"trades": [], "tstop": [], "note": "Not enough candles for SP BOT."}
+
+    ts = [int(c["time"]) for c in candles]
+    opens = np.array([float(c["open"]) for c in candles], dtype=np.float64)
+    highs = np.array([float(c["high"]) for c in candles], dtype=np.float64)
+    lows = np.array([float(c["low"]) for c in candles], dtype=np.float64)
+    closes = np.array([float(c["close"]) for c in candles], dtype=np.float64)
+    n = len(closes)
+
+    ha_close = (opens + highs + lows + closes) * 0.25
+    ha_open = np.empty(n, dtype=np.float64)
+    ha_open[0] = (opens[0] + closes[0]) * 0.5
+    for i in range(1, n):
+        ha_open[i] = (ha_open[i - 1] + ha_close[i - 1]) * 0.5
+    ha_high = np.maximum(highs, np.maximum(ha_open, ha_close))
+    ha_low = np.minimum(lows, np.minimum(ha_open, ha_close))
+    src = (ha_open + ha_high + ha_low + ha_close) * 0.25
+
+    prev_hac = np.empty(n, dtype=np.float64)
+    prev_hac[0] = ha_close[0]
+    prev_hac[1:] = ha_close[:-1]
+    tr = np.maximum(ha_high - ha_low, np.maximum(np.abs(ha_high - prev_hac), np.abs(ha_low - prev_hac)))
+    tr[0] = ha_high[0] - ha_low[0]
+    atr = _calc_rma(tr, max(1.0, float(atr_period)))
+    loss = atr * max(0.1, float(atr_mult))
+
+    t_stop = np.empty(n, dtype=np.float64)
+    t_stop[0] = src[0]
+    signals = []
+    for i in range(1, n):
+        pt, ps, cs, cl = t_stop[i - 1], src[i - 1], src[i], loss[i]
+        ct = _step_tstop(pt, ps, cs, cl)
+        t_stop[i] = ct
+        if ps <= pt and cs > ct:
+            signals.append((i, 1))
+        elif ps >= pt and cs < ct:
+            signals.append((i, -1))
+
+    tgt_r = EXITS.get(exit_mode) if exit_mode in EXITS and EXITS[exit_mode] else float(target_mult)
+    cost = cost_frac(sym)
+    out = []
+    for idx_s, (i, side) in enumerate(signals):
+        e = float(closes[i])
+        s = float(t_stop[i])
+        r = abs(e - s)
+        if r <= 0:
+            r = max(0.05, e * 0.002)
+        tgt = e + side * r * tgt_r
+        next_i = signals[idx_s + 1][0] if idx_s + 1 < len(signals) else None
+        if next_i is None:
+            out.append({
+                "side": side,
+                "t_in": ts[i],
+                "p_in": round(e, 2),
+                "stop": round(float(t_stop[-1]), 2),
+                "target": round(tgt, 2),
+                "status": "OPEN",
+                "reason": "SP BOT active",
+                "risk_pct": round(r / max(0.01, e) * 100, 2),
+                "strat": "SP BOT",
+            })
+        else:
+            px = float(closes[next_i])
+            gross = side * (px - e) / r
+            net = gross - cost * e / r
+            pct_net = side * (px - e) / max(0.01, e) * 100 - cost * 100
+            out.append({
+                "side": side,
+                "t_in": ts[i],
+                "p_in": round(e, 2),
+                "stop": round(s, 2),
+                "target": round(tgt, 2),
+                "t_out": ts[next_i],
+                "p_out": round(px, 2),
+                "R": round(float(net), 2),
+                "pct": round(float(pct_net), 2),
+                "gross": round(float(gross), 2),
+                "reason": "SP BOT flip",
+                "status": "CLOSED",
+                "risk_pct": round(r / max(0.01, e) * 100, 2),
+                "strat": "SP BOT",
+            })
+
+    closed = [x["R"] for x in out if x["status"] == "CLOSED"]
+    closed_pct = [x["pct"] for x in out if x["status"] == "CLOSED" and x.get("pct") is not None]
+    summ = {
+        "n": len(closed),
+        "win": round(100 * np.mean([r > 0 for r in closed]), 1) if closed else None,
+        "avgR": round(float(np.mean(closed)), 3) if closed else None,
+        "totR": round(float(np.sum(closed)), 1) if closed else 0,
+        "pct": round(float(np.sum(closed_pct)), 1) if closed_pct else 0,
+    }
+    tstop_series = [{"time": ts[i], "value": round(float(t_stop[i]), 2)} for i in range(n)]
+    return {
+        "sym": sym,
+        "tf": tf,
+        "strat": "SP BOT",
+        "exit": exit_mode,
+        "cost_pct": round(cost * 100, 3),
+        "trades": out[-25:],
+        "tstop": tstop_series,
+        "summary": summ,
+    }
+
+
 def chart_trades(sym, tf="5m", strat=None, trend=None, exit_mode=None, max_cost_r=0.2):
     if tf not in TFMIN:
         return {"trades": [], "note": "Trades are intraday: open the 1m, 5m, 15m or 1H chart."}

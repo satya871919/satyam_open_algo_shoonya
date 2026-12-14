@@ -67,6 +67,43 @@ FINNIFTY_STOCKS: list[str] = [
     if s not in _CORE_SET
 ]
 
+_SECTOR_MAP: dict[str, str] = {
+    # Banks
+    "HDFCBANK": "Banks", "ICICIBANK": "Banks", "SBIN": "Banks", "KOTAKBANK": "Banks",
+    "AXISBANK": "Banks", "INDUSINDBK": "Banks", "BANKBARODA": "Banks", "PNB": "Banks",
+    "FEDERALBNK": "Banks", "IDFCFIRSTB": "Banks", "AUBANK": "Banks", "CANBK": "Banks",
+    # FinServ / NBFC / Insurance
+    "BAJFINANCE": "FinServ", "BAJAJFINSV": "FinServ", "SHRIRAMFIN": "FinServ",
+    "SBILIFE": "FinServ", "HDFCLIFE": "FinServ", "BAJAJHLDNG": "FinServ",
+    "CHOLAFIN": "FinServ", "HDFCAMC": "FinServ", "ICICIGI": "FinServ",
+    "ICICIPRULI": "FinServ", "LICHSGFIN": "FinServ", "MUTHOOTFIN": "FinServ",
+    "PFC": "FinServ", "RECLTD": "FinServ", "SBICARD": "FinServ",
+    # IT
+    "TCS": "IT", "INFY": "IT", "WIPRO": "IT", "HCLTECH": "IT", "TECHM": "IT",
+    "COFORGE": "IT", "MPHASIS": "IT", "OFSS": "IT", "PERSISTENT": "IT",
+    # Auto
+    "MARUTI": "Auto", "M&M": "Auto", "TATAMOTORS": "Auto", "EICHERMOT": "Auto",
+    "HEROMOTOCO": "Auto", "BAJAJ-AUTO": "Auto", "ASHOKLEY": "Auto", "MRF": "Auto",
+    # Pharma & Healthcare
+    "SUNPHARMA": "Pharma", "DRREDDY": "Pharma", "CIPLA": "Pharma", "APOLLOHOSP": "Pharma",
+    "DIVISLAB": "Pharma", "AUROPHARMA": "Pharma", "LUPIN": "Pharma",
+    # Energy & Power
+    "RELIANCE": "Energy", "NTPC": "Energy", "POWERGRID": "Energy", "ONGC": "Energy",
+    "BPCL": "Energy", "COALINDIA": "Energy", "HINDPETRO": "Energy", "PETRONET": "Energy",
+    # Metals & Materials
+    "TATASTEEL": "Metals", "JSWSTEEL": "Metals", "HINDALCO": "Metals", "SAIL": "Metals",
+    "ULTRACEMCO": "Infra", "GRASIM": "Infra", "LT": "Infra", "ADANIPORTS": "Infra",
+    "CONCOR": "Infra", "BHEL": "Infra", "BEL": "Defence", "CUMMINSIND": "Infra",
+    "ASTRAL": "Infra", "POLYCAB": "Infra", "SUPREMEIND": "Infra", "VOLTAS": "Consumer",
+    # FMCG & Consumer
+    "ITC": "FMCG", "HINDUNILVR": "FMCG", "NESTLEIND": "FMCG", "BRITANNIA": "FMCG",
+    "TATACONSUM": "FMCG", "ASIANPAINT": "Consumer", "TITAN": "Consumer", "TRENT": "Consumer",
+    "DIXON": "Consumer", "INDHOTEL": "Consumer", "IRCTC": "Consumer", "JUBLFOOD": "Consumer",
+    "PAGEIND": "Consumer", "GODREJPROP": "Infra", "OBEROIRLTY": "Infra",
+    # Chemicals & Telecom
+    "SRF": "Chemicals", "PIIND": "Chemicals", "TATACOMM": "Telecom",
+}
+
 _LOCK = threading.Lock()
 _HIST_LOCK = threading.Lock()
 _SHOONYA_HIST_SEM = threading.Semaphore(5)
@@ -272,16 +309,67 @@ def evaluate_sp_bot(
 
     if exchange.endswith("_INDEX"):
         inst_type = "INDEX"
+        sector = "Index"
     elif (symbol, exchange) in _OPT_MONEYNESS:
         inst_type = _OPT_MONEYNESS[(symbol, exchange)]
+        sector = "Options"
     elif exchange in ("NFO", "BFO") and symbol.endswith("CE"):
         inst_type = "CALL"
+        sector = "Options"
     elif exchange in ("NFO", "BFO") and symbol.endswith("PE"):
         inst_type = "PUT"
+        sector = "Options"
     elif exchange == "MCX" or symbol.endswith("FUT"):
         inst_type = "FUT"
+        sector = "Commodity"
     else:
         inst_type = "EQUITY"
+        sector = _SECTOR_MAP.get(symbol.upper(), "Other")
+
+    # Day % change from today's first bar open (or previous day's last close when available)
+    ref_close = float(opens[0]) if n > 0 else ltp
+    if ts_vals and len(ts_vals) == n:
+        try:
+            today_ist = (datetime.now(UTC) + _IST).date()
+            for idx_t in range(n - 1, -1, -1):
+                rt = ts_vals[idx_t]
+                if isinstance(rt, (int, float)):
+                    dt_t = (datetime.fromtimestamp(float(rt), tz=UTC) + _IST).date()
+                else:
+                    dt_p = pd.to_datetime(rt).to_pydatetime()
+                    dt_t = (dt_p.astimezone(UTC) + _IST).date() if dt_p.tzinfo else dt_p.date()
+                if dt_t < today_ist:
+                    ref_close = float(closes[idx_t])
+                    break
+        except Exception:
+            pass
+    change_pct = ((ltp - ref_close) / ref_close * 100.0) if ref_close > 0 else 0.0
+
+    # Setup Score (0-100): fresh crossover, near ATR flip, HA candle alignment, positive P/L
+    ha_aligned = (is_buy and ha_ltp >= ha_open[-1]) or ((not is_buy) and ha_ltp <= ha_open[-1])
+    score = 45
+    if fresh_signal is not None:
+        score += 30
+    elif ready_for_trade:
+        score += 22
+    elif gap_pct <= 1.0:
+        score += 12
+    if ha_aligned:
+        score += 15
+    if pnl > 0:
+        score += 10
+    score = max(10, min(100, score))
+
+    spark_start = max(0, n - 20)
+    spark = [
+        [
+            round(float(ha_open[j]), 2),
+            round(float(ha_high[j]), 2),
+            round(float(ha_low[j]), 2),
+            round(float(ha_close[j]), 2),
+        ]
+        for j in range(spark_start, n)
+    ]
 
     if fresh_signal == "BUY" or (is_buy and ha_ltp >= target_price):
         breakout = "BREAK UP"
@@ -294,6 +382,7 @@ def evaluate_sp_bot(
         "symbol": symbol,
         "exchange": exchange,
         "instrument_type": inst_type,
+        "sector": sector,
         "tf": tf,
         "trend": trend,
         "status": status,
@@ -302,6 +391,9 @@ def evaluate_sp_bot(
         "breakout": breakout,
         "entry_time": entry_time,
         "ltp": round(ltp, 2),
+        "change_pct": round(change_pct, 2),
+        "score": score,
+        "spark": spark,
         "entry": round(entry_price, 2),
         "pnl": round(pnl, 2),
         "sl": round(curr_tstop, 2),
@@ -315,6 +407,7 @@ def evaluate_sp_bot(
         "_bar_high": round(float(highs[-1]), 4),
         "_bar_low": round(float(lows[-1]), 4),
         "_ha_open": round(float(ha_open[-1]), 4),
+        "_ref_close": round(ref_close, 4),
     }
 
 
@@ -506,32 +599,120 @@ def _resolve_option_symbols(underlying: str, exchange: str) -> list[tuple[str, s
         return []
 
 
+_HOLD_LOCK = threading.Lock()
+_HOLD_FILE = Path(__file__).resolve().parent.parent / "market_lab" / "data" / "sp_hold_positions.json"
+
+
+def _load_holds() -> dict[str, dict[str, Any]]:
+    try:
+        if _HOLD_FILE.exists():
+            data = json.loads(_HOLD_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_holds(data: dict[str, dict[str, Any]]) -> None:
+    try:
+        _HOLD_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _HOLD_FILE.write_text(json.dumps(data), encoding="utf-8")
+    except Exception as exc:
+        logger.debug("Save holds failed: %s", exc)
+
+
+def _is_index_option(sym: str, exch: str) -> bool:
+    return exch in ("NFO", "BFO") and (sym.endswith("CE") or sym.endswith("PE")) and sym.startswith(("NIFTY", "BANKNIFTY", "SENSEX"))
+
+
+def _sync_option_holds(universe: str, results: list[dict[str, Any]]) -> None:
+    """Persist open NIFTY/BANKNIFTY/SENSEX option signals until their trend flips."""
+    if universe not in ("nifty_options", "banknifty_options", "sensex_options", "hold_positions"):
+        return
+    with _HOLD_LOCK:
+        holds = _load_holds()
+        changed = False
+        now_ts = time.time()
+        if universe in ("nifty_options", "banknifty_options", "sensex_options"):
+            for item in results:
+                sym, exch = str(item.get("symbol") or ""), str(item.get("exchange") or "")
+                if not _is_index_option(sym, exch):
+                    continue
+                k = f"{exch}:{sym}"
+                prev = holds.get(k)
+                if prev is None or prev.get("trend") != item.get("trend"):
+                    holds[k] = {
+                        "symbol": sym,
+                        "exchange": exch,
+                        "trend": item.get("trend"),
+                        "entry": item.get("entry"),
+                        "entry_time": item.get("entry_time"),
+                        "updated": now_ts,
+                    }
+                    changed = True
+        elif universe == "hold_positions":
+            for item in results:
+                sym, exch = str(item.get("symbol") or ""), str(item.get("exchange") or "")
+                k = f"{exch}:{sym}"
+                prev = holds.get(k)
+                if prev is not None and item.get("trend") != prev.get("trend"):
+                    item["status"] = f"FLIPPED ({prev.get('trend')} -> {item.get('trend')})"
+                    holds.pop(k, None)
+                    changed = True
+                elif prev is not None:
+                    prev["updated"] = now_ts
+                elif _is_index_option(sym, exch):
+                    holds[k] = {
+                        "symbol": sym,
+                        "exchange": exch,
+                        "trend": item.get("trend"),
+                        "entry": item.get("entry"),
+                        "entry_time": item.get("entry_time"),
+                        "updated": now_ts,
+                    }
+                    changed = True
+        if changed:
+            _save_holds(holds)
+
+
 def _hold_position_targets() -> list[tuple[str, str]]:
-    """Return currently open positions from OpenAlgo positionbook."""
+    """Return broker open positions plus persisted NIFTY/BANKNIFTY/SENSEX option holds."""
+    seen: set[tuple[str, str]] = set()
+    out: list[tuple[str, str]] = []
     try:
         from database.auth_db import get_auth_token_broker, get_first_available_api_key
         from services.positionbook_service import get_positionbook_with_auth
 
         api_key = get_first_available_api_key()
-        if not api_key:
-            return []
-        auth_token, feed_token, broker = get_auth_token_broker(api_key, include_feed_token=True)
-        if not auth_token or not broker:
-            return []
-        ok, payload, _ = get_positionbook_with_auth(auth_token, feed_token, broker)
-        if not ok or payload.get("status") != "success":
-            return []
-        out: list[tuple[str, str]] = []
-        for pos in payload.get("data") or []:
-            qty = int(float(pos.get("quantity") or pos.get("netqty") or 0))
-            sym = pos.get("symbol")
-            exch = pos.get("exchange")
-            if qty != 0 and sym and exch:
-                out.append((str(sym), str(exch)))
-        return out
+        if api_key:
+            auth_token, feed_token, broker = get_auth_token_broker(api_key, include_feed_token=True)
+            if auth_token and broker:
+                ok, payload, _ = get_positionbook_with_auth(auth_token, feed_token, broker)
+                if ok and payload.get("status") == "success":
+                    for pos in payload.get("data") or []:
+                        qty = int(float(pos.get("quantity") or pos.get("netqty") or 0))
+                        sym = pos.get("symbol")
+                        exch = pos.get("exchange")
+                        if qty != 0 and sym and exch:
+                            pair = (str(sym), str(exch))
+                            if pair not in seen:
+                                seen.add(pair)
+                                out.append(pair)
     except Exception as exc:
         logger.debug("Hold positions lookup failed: %s", exc)
-        return []
+
+    with _HOLD_LOCK:
+        holds = _load_holds()
+    for entry in holds.values():
+        sym = entry.get("symbol")
+        exch = entry.get("exchange")
+        if sym and exch:
+            pair = (str(sym), str(exch))
+            if pair not in seen:
+                seen.add(pair)
+                out.append(pair)
+    return out
 
 
 def _commodity_targets() -> list[tuple[str, str]]:
@@ -809,12 +990,15 @@ def scan_universe(
     tf: str = "5m",
     force: bool = False,
     with_quotes: bool = True,
+    atr_mult: float | None = None,
+    atr_period: float | None = None,
+    target_mult: float | None = None,
 ) -> dict[str, Any]:
     """Scan only the active universe using cached history + optional live multiquotes."""
     global _ACTIVE_TARGET
     _ACTIVE_TARGET = (universe, tf)
 
-    cache_key = (universe, tf)
+    cache_key = (universe, tf, atr_mult, atr_period, target_mult)
     if not force and cache_key in _CACHE:
         ts, cached = _CACHE[cache_key]
         if time.time() - ts < 2:
@@ -861,9 +1045,9 @@ def scan_universe(
                     sym,
                     exch,
                     tf,
-                    atr_mult=OPT_ATR_MULT if is_opt else (IDX_ATR_MULT if is_idx else DEFAULT_ATR_MULT),
-                    atr_period=OPT_ATR_PERIOD if is_opt else (IDX_ATR_PERIOD if is_idx else DEFAULT_ATR_PERIOD),
-                    target_mult=OPT_TARGET_MULT if is_opt else (IDX_TARGET_MULT if is_idx else DEFAULT_TARGET_MULT),
+                    atr_mult=atr_mult if atr_mult is not None else (OPT_ATR_MULT if is_opt else (IDX_ATR_MULT if is_idx else DEFAULT_ATR_MULT)),
+                    atr_period=atr_period if atr_period is not None else (OPT_ATR_PERIOD if is_opt else (IDX_ATR_PERIOD if is_idx else DEFAULT_ATR_PERIOD)),
+                    target_mult=target_mult if target_mult is not None else (OPT_TARGET_MULT if is_opt else (IDX_TARGET_MULT if is_idx else DEFAULT_TARGET_MULT)),
                     linreg_len=OPT_LINREG_LEN if is_opt else 0,
                 )
                 if res:
@@ -890,6 +1074,7 @@ def scan_universe(
         return (2, r["gap_pct"])
 
     results.sort(key=_rank)
+    _sync_option_holds(universe, results)
 
     if _ALERTS_ENABLED:
         for item in results:

@@ -689,6 +689,21 @@ def api_sm_live():
     return _json_resp(F.snapshot(paths=paths))
 
 
+@market_lab_bp.route("/api/market-lab/sm/tip", methods=["GET"])
+@limiter.limit("300/minute")
+@check_session_validity
+def api_sm_tip():
+    _ensure_booted()
+    from market_lab.sm import feed as F
+
+    sym = request.args.get("sym", "NIFTY").upper()
+    try:
+        return _json_resp(F.tip(sym))
+    except Exception as exc:
+        logger.warning("api_sm_tip error for %s: %s", sym, exc)
+        return _json_resp({"error": str(exc)}, 404)
+
+
 @market_lab_bp.route("/api/market-lab/sm/chart", methods=["GET"])
 @limiter.limit("60/minute")
 @check_session_validity
@@ -810,6 +825,11 @@ def api_lab_trades():
     trend = request.args.get("trend") or None
     exit_mode = request.args.get("exit") or None
     try:
+        if strat == "SP BOT":
+            atr_mult = float(request.args.get("atr_mult", "1.65") or 1.65)
+            atr_period = float(request.args.get("atr_period", "10.0") or 10.0)
+            target_mult = float(request.args.get("target_mult", "1.9") or 1.9)
+            return _json_resp(LV.sp_bot_trades(sym, tf, atr_mult=atr_mult, atr_period=atr_period, target_mult=target_mult, exit_mode=exit_mode))
         if tf == "1d":
             if sym not in LV.B.INDICES:
                 return _json_resp(SW.trades_for(sym, strat, exit_mode))
@@ -831,9 +851,10 @@ def api_lab_summary():
     from market_lab.sx import market as M
 
     p = M.DATA / "lab_summary.json"
+    strat_list = ["SP BOT", *list(STRATEGIES)]
     if p.exists():
-        return _json_resp({**json.loads(p.read_text()), "list": list(STRATEGIES)})
-    return _json_resp({"list": list(STRATEGIES), "error": "run python -m market_lab.lab.report"})
+        return _json_resp({**json.loads(p.read_text()), "list": strat_list})
+    return _json_resp({"list": strat_list, "error": "run python -m market_lab.lab.report"})
 
 
 @market_lab_bp.route("/api/market-lab/lab/journal", methods=["GET"])

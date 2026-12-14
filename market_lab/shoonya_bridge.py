@@ -177,17 +177,18 @@ def fetch_multiquotes(syms: list[str]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def fetch_history(sym: str, tf: str = "5m") -> pd.DataFrame | None:
+def fetch_history(sym: str, tf: str = "5m", lookback_days: int | None = None) -> pd.DataFrame | None:
     """Fetch OHLCV DataFrame (UTC DatetimeIndex) via OpenAlgo/Shoonya API."""
     auth_token, feed_token, broker = get_session_credentials()
     if not auth_token or not broker:
         return None
 
     oa_sym, oa_exch = symbol_to_openalgo(sym)
-    interval, lookback_days = _TF_MAP.get(tf, ("5m", 30))
+    interval, default_days = _TF_MAP.get(tf, ("5m", 30))
+    days = lookback_days if lookback_days is not None else default_days
     now_utc = datetime.now(UTC)
     end_date = now_utc.strftime("%Y-%m-%d")
-    start_date = (now_utc - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+    start_date = (now_utc - timedelta(days=days)).strftime("%Y-%m-%d")
 
     try:
         from services.history_service import get_history_with_auth

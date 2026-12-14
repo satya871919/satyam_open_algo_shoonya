@@ -23,8 +23,21 @@ def api_sp_scan():
     tf = request.args.get("tf", "5m")
     force = request.args.get("force", "0") == "1"
     with_quotes = request.args.get("quotes", "1") != "0"
+    atr_mult = request.args.get("atr_mult", type=float)
+    atr_period = request.args.get("atr_period", type=float)
+    target_mult = request.args.get("target_mult", type=float)
     try:
-        return jsonify(scan_universe(universe=universe, tf=tf, force=force, with_quotes=with_quotes))
+        return jsonify(
+            scan_universe(
+                universe=universe,
+                tf=tf,
+                force=force,
+                with_quotes=with_quotes,
+                atr_mult=atr_mult,
+                atr_period=atr_period,
+                target_mult=target_mult,
+            )
+        )
     except Exception as exc:
         logger.exception("SP Screener scan error: %s", exc)
         return jsonify({"error": str(exc)}), 500
