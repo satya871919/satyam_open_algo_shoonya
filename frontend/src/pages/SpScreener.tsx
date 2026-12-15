@@ -260,6 +260,35 @@ export default function SpScreener() {
   const [wsLive, setWsLive] = useState(false)
   const [strategyMenuOpen, setStrategyMenuOpen] = useState(false)
   const [spSettingsOpen, setSpSettingsOpen] = useState(false)
+  const [sandeepSettingsOpen, setSandeepSettingsOpen] = useState(false)
+  const [activeStrategy, setActiveStrategy] = useState<'sp_bot' | 'sandeep_v3'>(() => {
+    try {
+      return localStorage.getItem('sp_screener_strategy') === 'sandeep_v3' ? 'sandeep_v3' : 'sp_bot'
+    } catch {
+      return 'sp_bot'
+    }
+  })
+  const [sandeepCfg, setSandeepCfg] = useState<{
+    frequency: 'Strict' | 'Balanced' | 'Active'
+    fast_len: string
+    slow_len: string
+    atr_mult: string
+    target_mult: string
+  }>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('sp_screener_sandeep_cfg') || '{}')
+      return {
+        frequency: raw.frequency === 'Strict' || raw.frequency === 'Active' ? raw.frequency : 'Balanced',
+        fast_len: raw.fast_len || '10',
+        slow_len: raw.slow_len || '20',
+        atr_mult: raw.atr_mult || '1.8',
+        target_mult: raw.target_mult || '2.0',
+      }
+    } catch {
+      return { frequency: 'Balanced', fast_len: '10', slow_len: '20', atr_mult: '1.8', target_mult: '2.0' }
+    }
+  })
+  const [sandeepDraft, setSandeepDraft] = useState(sandeepCfg)
   const [spCfg, setSpCfg] = useState<{
     mode: 'auto' | 'custom'
     atr_mult: string
@@ -315,9 +344,11 @@ export default function SpScreener() {
       try {
         const quotesParam = force || includeQuotes ? '1' : '0'
         const spParams =
-          spCfg.mode === 'custom'
-            ? `&atr_mult=${encodeURIComponent(spCfg.atr_mult)}&atr_period=${encodeURIComponent(spCfg.atr_period)}&target_mult=${encodeURIComponent(spCfg.target_mult)}`
-            : ''
+          activeStrategy === 'sandeep_v3'
+            ? `&strategy=sandeep_v3&frequency=${encodeURIComponent(sandeepCfg.frequency)}&fast_len=${encodeURIComponent(sandeepCfg.fast_len)}&slow_len=${encodeURIComponent(sandeepCfg.slow_len)}&atr_mult=${encodeURIComponent(sandeepCfg.atr_mult)}&target_mult=${encodeURIComponent(sandeepCfg.target_mult)}`
+            : spCfg.mode === 'custom'
+              ? `&strategy=sp_bot&atr_mult=${encodeURIComponent(spCfg.atr_mult)}&atr_period=${encodeURIComponent(spCfg.atr_period)}&target_mult=${encodeURIComponent(spCfg.target_mult)}`
+              : '&strategy=sp_bot'
         const res = await fetch(
           `/api/sp-screener/scan?universe=${universe}&tf=${tf}&force=${force ? '1' : '0'}&quotes=${quotesParam}${spParams}`,
           { credentials: 'include' }
@@ -1041,24 +1072,33 @@ export default function SpScreener() {
           <div className="relative">
             <Button
               size="sm"
-              variant={spCfg.mode === 'custom' ? 'default' : 'outline'}
-              onClick={() => setStrategyMenuOpen((v) => !v)}
+              variant={spCfg.mode === 'custom' || activeStrategy === 'sandeep_v3' ? 'default' : 'outline'}
+              onClick={() => {
+                setSpSettingsOpen(false)
+                setSandeepSettingsOpen(false)
+                setStrategyMenuOpen((v) => !v)
+              }}
               className="h-7 px-2.5 text-[11px] gap-1"
             >
               <SlidersHorizontal className="h-3 w-3" />
-              Strategy
+              {activeStrategy === 'sandeep_v3' ? 'Sandeep Pro v3' : 'Strategy'}
               <ChevronDown className="h-3 w-3 opacity-70" />
             </Button>
             {strategyMenuOpen && (
-              <div className="absolute right-0 mt-1 w-56 rounded-md border bg-popover p-1 shadow-lg z-40">
+              <div className="absolute right-0 mt-1 w-64 rounded-md border bg-popover p-1 shadow-lg z-40 space-y-0.5">
                 <button
                   type="button"
                   onClick={() => {
                     setStrategyMenuOpen(false)
+                    setActiveStrategy('sp_bot')
+                    try { localStorage.setItem('sp_screener_strategy', 'sp_bot') } catch {}
                     setSpDraft(spCfg)
                     setSpSettingsOpen(true)
                   }}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded text-left text-xs hover:bg-accent"
+                  className={cn(
+                    'w-full flex items-center justify-between px-2.5 py-2 rounded text-left text-xs hover:bg-accent',
+                    activeStrategy === 'sp_bot' && 'bg-accent/60'
+                  )}
                 >
                   <span className="font-bold text-amber-400">⚡ SP BOT</span>
                   <span className="text-[10px] text-muted-foreground">
@@ -1067,6 +1107,94 @@ export default function SpScreener() {
                       : 'Auto · Settings'}
                   </span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStrategyMenuOpen(false)
+                    setActiveStrategy('sandeep_v3')
+                    try { localStorage.setItem('sp_screener_strategy', 'sandeep_v3') } catch {}
+                    setSandeepDraft(sandeepCfg)
+                    setSandeepSettingsOpen(true)
+                  }}
+                  className={cn(
+                    'w-full flex items-center justify-between px-2.5 py-2 rounded text-left text-xs hover:bg-accent',
+                    activeStrategy === 'sandeep_v3' && 'bg-accent/60'
+                  )}
+                >
+                  <span className="font-bold text-emerald-400">🎯 Sandeep Pro v3</span>
+                  <span className="text-[10px] text-muted-foreground">
+                    {sandeepCfg.frequency} · {sandeepCfg.fast_len}/{sandeepCfg.slow_len}
+                  </span>
+                </button>
+              </div>
+            )}
+            {sandeepSettingsOpen && (
+              <div className="absolute right-0 mt-1 w-72 rounded-md border border-emerald-500/40 bg-popover p-2.5 shadow-xl z-50 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-emerald-400 text-[11px]">🎯 Sandeep Pro v3</span>
+                  <span className="text-[10px] text-muted-foreground">{sandeepDraft.frequency}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="flex flex-col gap-0.5 col-span-2">
+                    <span className="text-[10px] text-muted-foreground">Signal Frequency</span>
+                    <select
+                      value={sandeepDraft.frequency}
+                      onChange={(e) => setSandeepDraft((d) => ({ ...d, frequency: e.target.value as 'Strict' | 'Balanced' | 'Active' }))}
+                      className="h-7 w-full rounded border bg-background px-1.5 text-xs"
+                    >
+                      <option value="Strict">Strict (6/7 votes, ADX ≥ 25)</option>
+                      <option value="Balanced">Balanced (5/7 votes, ADX ≥ 20)</option>
+                      <option value="Active">Active (4/7 votes, ADX ≥ 16)</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-muted-foreground">Fast MA</span>
+                    <input type="number" min="1" max="100" value={sandeepDraft.fast_len} onChange={(e) => setSandeepDraft((d) => ({ ...d, fast_len: e.target.value }))} className="h-7 w-full rounded border bg-background px-1.5 text-xs font-mono" />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-muted-foreground">Slow MA</span>
+                    <input type="number" min="2" max="200" value={sandeepDraft.slow_len} onChange={(e) => setSandeepDraft((d) => ({ ...d, slow_len: e.target.value }))} className="h-7 w-full rounded border bg-background px-1.5 text-xs font-mono" />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-muted-foreground">SL ATR Mult</span>
+                    <input type="number" step="0.1" min="0.1" max="10" value={sandeepDraft.atr_mult} onChange={(e) => setSandeepDraft((d) => ({ ...d, atr_mult: e.target.value }))} className="h-7 w-full rounded border bg-background px-1.5 text-xs font-mono" />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-muted-foreground">Target R</span>
+                    <input type="number" step="0.1" min="0.5" max="10" value={sandeepDraft.target_mult} onChange={(e) => setSandeepDraft((d) => ({ ...d, target_mult: e.target.value }))} className="h-7 w-full rounded border bg-background px-1.5 text-xs font-mono" />
+                  </label>
+                </div>
+                <div className="flex items-center justify-end gap-1 pt-0.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-6 px-2 text-[10px]"
+                    onClick={() => {
+                      const def = { frequency: 'Balanced' as const, fast_len: '10', slow_len: '20', atr_mult: '1.8', target_mult: '2.0' }
+                      setSandeepCfg(def); setSandeepDraft(def)
+                      try { localStorage.setItem('sp_screener_sandeep_cfg', JSON.stringify(def)) } catch {}
+                      setSandeepSettingsOpen(false)
+                    }}
+                  >
+                    Default
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="h-6 px-2 text-[10px]"
+                    onClick={() => {
+                      setActiveStrategy('sandeep_v3')
+                      setSandeepCfg(sandeepDraft)
+                      try {
+                        localStorage.setItem('sp_screener_strategy', 'sandeep_v3')
+                        localStorage.setItem('sp_screener_sandeep_cfg', JSON.stringify(sandeepDraft))
+                      } catch {}
+                      setSandeepSettingsOpen(false)
+                    }}
+                  >
+                    Apply
+                  </Button>
+                  <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[10px]" onClick={() => setSandeepSettingsOpen(false)}>✕</Button>
+                </div>
               </div>
             )}
             {spSettingsOpen && (

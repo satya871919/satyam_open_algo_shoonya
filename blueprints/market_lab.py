@@ -830,6 +830,8 @@ def api_lab_trades():
             atr_period = float(request.args.get("atr_period", "10.0") or 10.0)
             target_mult = float(request.args.get("target_mult", "1.9") or 1.9)
             return _json_resp(LV.sp_bot_trades(sym, tf, atr_mult=atr_mult, atr_period=atr_period, target_mult=target_mult, exit_mode=exit_mode))
+        if strat == "Sandeep Clean Pro v3":
+            return _json_resp(LV.sandeep_pro_v3_trades(sym, tf, exit_mode=exit_mode))
         if tf == "1d":
             if sym not in LV.B.INDICES:
                 return _json_resp(SW.trades_for(sym, strat, exit_mode))
@@ -851,7 +853,7 @@ def api_lab_summary():
     from market_lab.sx import market as M
 
     p = M.DATA / "lab_summary.json"
-    strat_list = ["SP BOT", *list(STRATEGIES)]
+    strat_list = ["SP BOT", "Sandeep Clean Pro v3", *list(STRATEGIES)]
     if p.exists():
         return _json_resp({**json.loads(p.read_text()), "list": strat_list})
     return _json_resp({"list": strat_list, "error": "run python -m market_lab.lab.report"})

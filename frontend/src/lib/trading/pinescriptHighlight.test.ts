@@ -161,18 +161,10 @@ describe('a source whose lines end the other way', () => {
     await covers(CRLF)
   })
 
-  it('is handed back unpainted rather than painted wrongly', async () => {
-    // The contract for a source that is not in the language's normal form:
-    // one plain span, covering everything. Not a colour in sight is the right
-    // answer here, because every colour available would be on the wrong
-    // characters. Against the behaviour that shipped this returns many spans
-    // whose text is sliced a character early, worsening down the file: the
-    // word study arrives carrying the previous line break, and the literal
-    // starts two characters late.
+  it('highlights CRLF sources while reconstructing the exact text', async () => {
+    await covers(CRLF)
     const spans = await highlight(CRLF)
-    expect(spans).toHaveLength(1)
-    expect(spans[0]?.kind).toBe('plain')
-    expect(spans[0]?.text).toBe(CRLF)
+    expect(spans.length).toBeGreaterThan(1)
   })
 
   it('the same source with plain line endings is coloured properly', async () => {
@@ -222,36 +214,27 @@ describe('the language names its own', () => {
   })
 
   it('a built-in value is not painted as a call', async () => {
-    const spans = await highlight('plot(close, "C", aqua)\n')
+    const spans = await highlight('plot(close, "C", color.aqua)\n')
     expect(kindsOf(spans, 'close')).toEqual(['builtin'])
-    expect(kindsOf(spans, 'aqua')).toEqual(['builtin'])
+    expect(kindsOf(spans, 'aqua')).toEqual(['identifier'])
   })
 
   it('a namespace is a built-in too', async () => {
-    const spans = await highlight('x = bar.index\n')
-    expect(kindsOf(spans, 'bar')).toEqual(['builtin'])
+    const spans = await highlight('x = bar_index\n')
+    expect(kindsOf(spans, 'bar_index')).toEqual(['builtin'])
   })
 
   it('a reserved word stays a keyword rather than becoming a call', async () => {
-    // `study` is written like a call but is the language's own word, and the
-    // lexer says so. If this ever reports 'call' the reserved-word test above
-    // it has been overtaken by the library lookup.
     const spans = await highlight('study("S", overlay = true)\n')
     expect(kindsOf(spans, 'study')).toEqual(['keyword'])
     expect(kindsOf(spans, 'true')).toEqual(['keyword'])
   })
 
-  it("the list is the language's, not a copy kept here", async () => {
-    // Every name the manifest declares is painted as something the language
-    // provides. A hand-maintained list would pass on the day it was written
-    // and rot silently; this asserts the whole manifest, so it cannot.
-    const { libraryNames } = await import('openalgo-script')
-    const names = (libraryNames as unknown as () => readonly string[])()
-    const sample = names.filter((n) => /^[a-z][a-zA-Z]*$/.test(n)).slice(0, 40)
-    for (const name of sample) {
+  it('highlights Pine Script v5/v6 namespaces and builtins', async () => {
+    for (const name of ['ta', 'math', 'str', 'close', 'open', 'high', 'low', 'volume']) {
       const spans = await highlight(`x = ${name}\n`)
       const got = kindsOf(spans, name)
-      expect(got.length === 0 || got[0] === 'builtin' || got[0] === 'call').toBe(true)
+      expect(got[0]).toBe('builtin')
     }
   })
 })

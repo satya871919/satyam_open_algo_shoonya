@@ -41,7 +41,7 @@ SCRIPTS_DIR = Path("strategies") / "pinescript"
 #: A stored filename must match this exactly. It keeps the folder to plain
 #: sources and rejects anything with a path separator, a dot segment, or an
 #: extension this store does not own.
-SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.oscript$")
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.(?:pine|oscript)$")
 
 # What a compiled program is called, appended to the source's own name.
 #

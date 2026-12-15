@@ -411,6 +411,328 @@ def evaluate_sp_bot(
     }
 
 
+def _ma_sma(arr: np.ndarray, length: int) -> np.ndarray:
+    return pd.Series(arr).rolling(max(1, length), min_periods=1).mean().to_numpy(dtype=np.float64)
+
+
+def _ma_ema(arr: np.ndarray, length: int) -> np.ndarray:
+    return pd.Series(arr).ewm(span=max(1, length), adjust=False).mean().to_numpy(dtype=np.float64)
+
+
+def _ma_wma(arr: np.ndarray, length: int) -> np.ndarray:
+    p = max(1, int(length))
+    w = np.arange(1, p + 1, dtype=np.float64)
+    out = np.empty(len(arr), dtype=np.float64)
+    for i in range(len(arr)):
+        k = min(i + 1, p)
+        wk = w[-k:]
+        out[i] = float(np.dot(arr[i - k + 1 : i + 1], wk) / wk.sum())
+    return out
+
+
+def _ma_hma(arr: np.ndarray, length: int) -> np.ndarray:
+    p = max(2, int(length))
+    half = max(1, p // 2)
+    sq = max(1, int(round(np.sqrt(p))))
+    return _ma_wma(2.0 * _ma_wma(arr, half) - _ma_wma(arr, p), sq)
+
+
+def _ma_vwma(arr: np.ndarray, vol: np.ndarray, length: int) -> np.ndarray:
+    v = np.where(vol > 0, vol, 1.0)
+    pv = pd.Series(arr * v).rolling(max(1, length), min_periods=1).sum()
+    vv = pd.Series(v).rolling(max(1, length), min_periods=1).sum().replace(0, 1.0)
+    return (pv / vv).to_numpy(dtype=np.float64)
+
+
+def _ma_tema(arr: np.ndarray, length: int) -> np.ndarray:
+    e1 = _ma_ema(arr, length)
+    e2 = _ma_ema(e1, length)
+    e3 = _ma_ema(e2, length)
+    return 3.0 * e1 - 3.0 * e2 + e3
+
+
+def compute_sandeep_pro_v3_signals(
+    opens: np.ndarray,
+    highs: np.ndarray,
+    lows: np.ndarray,
+    closes: np.ndarray,
+    volumes: np.ndarray | None = None,
+    ts_vals: list[Any] | None = None,
+    fast_len: int = 10,
+    slow_len: int = 20,
+    slope_bars: int = 2,
+    frequency: str = "Balanced",
+    atr_mult: float = 1.8,
+    target_mult: float = 2.0,
+) -> dict[str, Any]:
+    """Compute Sandeep Clean BUY SELL Confirmation Pro v3 signals & indicators."""
+    n = len(closes)
+    vol = volumes if volumes is not None and len(volumes) == n else np.ones(n, dtype=np.float64)
+    req_votes = 6 if frequency == "Strict" else (4 if frequency == "Active" else 5)
+    eff_adx = 25.0 if frequency == "Strict" else (16.0 if frequency == "Active" else 20.0)
+
+    f_mas = [
+        _ma_sma(closes, fast_len),
+        _ma_ema(closes, fast_len),
+        _ma_wma(closes, fast_len),
+        _ma_hma(closes, fast_len),
+        _ma_vwma(closes, vol, fast_len),
+        _calc_rma(closes, float(fast_len)),
+        _ma_tema(closes, fast_len),
+    ]
+    s_mas = [
+        _ma_sma(closes, slow_len),
+        _ma_ema(closes, slow_len),
+        _ma_wma(closes, slow_len),
+        _ma_hma(closes, slow_len),
+        _ma_vwma(closes, vol, slow_len),
+        _calc_rma(closes, float(slow_len)),
+        _ma_tema(closes, slow_len),
+    ]
+    fast_ma = np.mean(f_mas, axis=0)
+    slow_ma = np.mean(s_mas, axis=0)
+
+    # ATR(14) & ADX(14)
+    prev_c = np.empty(n, dtype=np.float64)
+    prev_c[0] = closes[0]
+    prev_c[1:] = closes[:-1]
+    tr = np.maximum(highs - lows, np.maximum(np.abs(highs - prev_c), np.abs(lows - prev_c)))
+    atr14 = _calc_rma(tr, 14.0)
+
+    up_move = np.diff(highs, prepend=highs[0])
+    down_move = -np.diff(lows, prepend=lows[0])
+    plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+    minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
+    atr_safe = np.where(atr14 > 1e-9, atr14, 1e-9)
+    plus_di = 100.0 * _calc_rma(plus_dm, 14.0) / atr_safe
+    minus_di = 100.0 * _calc_rma(minus_dm, 14.0) / atr_safe
+    di_sum = np.where((plus_di + minus_di) > 1e-9, plus_di + minus_di, 1e-9)
+    dx = 100.0 * np.abs(plus_di - minus_di) / di_sum
+    adx = _calc_rma(dx, 14.0)
+
+    # RSI(14)
+    delta = np.diff(closes, prepend=closes[0])
+    gain = _calc_rma(np.where(delta > 0, delta, 0.0), 14.0)
+    loss_r = _calc_rma(np.where(delta < 0, -delta, 0.0), 14.0)
+    rs = gain / np.where(loss_r > 1e-9, loss_r, 1e-9)
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+
+    # Session VWAP
+    has_vol = float(np.sum(vol)) > 0
+    tp = (highs + lows + closes) / 3.0
+    vwap = np.empty(n, dtype=np.float64)
+    cum_pv, cum_v = 0.0, 0.0
+    last_day = None
+    ist_dates: list[str | None] = [None] * n
+    ist_hm: list[tuple[int, int] | None] = [None] * n
+    for i in range(n):
+        d_str = None
+        if ts_vals and ts_vals[i] is not None:
+            try:
+                raw_ts = ts_vals[i]
+                dt = datetime.fromtimestamp(float(raw_ts), tz=UTC) + _IST if isinstance(raw_ts, (int, float)) else pd.to_datetime(raw_ts).to_pydatetime()
+                if dt.tzinfo is not None and not isinstance(raw_ts, (int, float)):
+                    dt = dt.astimezone(UTC) + _IST
+                d_str = dt.strftime("%Y-%m-%d")
+                ist_hm[i] = (dt.hour, dt.minute)
+            except Exception:
+                pass
+        ist_dates[i] = d_str
+        if d_str != last_day:
+            cum_pv, cum_v = 0.0, 0.0
+            last_day = d_str
+        vi = float(vol[i]) if vol[i] > 0 else 1.0
+        cum_pv += float(tp[i]) * vi
+        cum_v += vi
+        vwap[i] = cum_pv / cum_v if cum_v > 0 else float(tp[i])
+
+    signals: list[dict[str, Any]] = []
+    last_bull_cross = -10000
+    last_bear_cross = -10000
+    daily_count = 0
+    last_sig_bar = -100000
+    last_dir = 0
+    prev_buy_setup = False
+    prev_sell_setup = False
+    cur_day = None
+
+    for i in range(max(slow_len, slope_bars) + 1, n):
+        if ist_dates[i] is not None and ist_dates[i] != cur_day:
+            daily_count = 0
+            cur_day = ist_dates[i]
+
+        bull_cross = fast_ma[i] > slow_ma[i] and fast_ma[i - 1] <= slow_ma[i - 1]
+        bear_cross = fast_ma[i] < slow_ma[i] and fast_ma[i - 1] >= slow_ma[i - 1]
+        if bull_cross:
+            last_bull_cross = i
+            last_dir = 0
+        if bear_cross:
+            last_bear_cross = i
+            last_dir = 0
+
+        bull_cross_valid = (i - last_bull_cross) <= 8
+        bear_cross_valid = (i - last_bear_cross) <= 8
+
+        fast_bull = sum(1 for m in f_mas if m[i] > m[i - slope_bars])
+        fast_bear = sum(1 for m in f_mas if m[i] < m[i - slope_bars])
+        slow_bull = sum(1 for m in s_mas if m[i] > m[i - slope_bars])
+        slow_bear = sum(1 for m in s_mas if m[i] < m[i - slope_bars])
+        bull_cons = fast_bull >= req_votes and slow_bull >= req_votes
+        bear_cons = fast_bear >= req_votes and slow_bear >= req_votes
+
+        price_bull = closes[i] > fast_ma[i] and closes[i] > slow_ma[i]
+        price_bear = closes[i] < fast_ma[i] and closes[i] < slow_ma[i]
+        vwap_bull = (not has_vol) or closes[i] > vwap[i]
+        vwap_bear = (not has_vol) or closes[i] < vwap[i]
+        adx_bull = adx[i] >= eff_adx and plus_di[i] > minus_di[i]
+        adx_bear = adx[i] >= eff_adx and minus_di[i] > plus_di[i]
+        rsi_bull = rsi[i] > 52.0
+        rsi_bear = rsi[i] < 48.0
+
+        bull_pb = lows[i] <= fast_ma[i] and closes[i] > fast_ma[i] and closes[i] > opens[i]
+        bear_pb = highs[i] >= fast_ma[i] and closes[i] < fast_ma[i] and closes[i] < opens[i]
+
+        rng = max(float(highs[i] - lows[i]), 0.05)
+        body_pct = abs(float(closes[i] - opens[i])) / rng * 100.0
+        candle_bull = closes[i] > opens[i] and body_pct >= 35.0 and closes[i] >= lows[i] + rng * 0.65
+        candle_bear = closes[i] < opens[i] and body_pct >= 35.0 and closes[i] <= highs[i] - rng * 0.65
+
+        sess_ok = True
+        if ist_hm[i] is not None:
+            hh, mm = ist_hm[i]
+            mins = hh * 60 + mm
+            sess_ok = 560 <= mins <= 910  # 09:20 - 15:10 IST
+
+        buy_setup = bool(bull_cross_valid and bull_cons and price_bull and vwap_bull and adx_bull and rsi_bull and bull_pb and candle_bull and sess_ok)
+        sell_setup = bool(bear_cross_valid and bear_cons and price_bear and vwap_bear and adx_bear and rsi_bear and bear_pb and candle_bear and sess_ok)
+
+        cooldown_ok = (i - last_sig_bar) > 3
+        daily_ok = daily_count < 3
+
+        buy_sig = buy_setup and ((not prev_buy_setup) or cooldown_ok) and daily_ok and cooldown_ok and last_dir != 1
+        sell_sig = sell_setup and ((not prev_sell_setup) or cooldown_ok) and daily_ok and cooldown_ok and last_dir != -1
+
+        if buy_sig or sell_sig:
+            side = 1 if buy_sig else -1
+            entry = float(closes[i])
+            risk = max(float(atr14[i]) * float(atr_mult), entry * 0.002)
+            sl = entry - side * risk
+            tgt = entry + side * risk * float(target_mult)
+            signals.append({"i": i, "side": side, "entry": entry, "sl": sl, "t1": entry + side * risk, "t2": entry + side * risk * 2.0, "t3": entry + side * risk * 3.0, "target": tgt})
+            daily_count += 1
+            last_sig_bar = i
+            last_dir = side
+
+        prev_buy_setup = buy_setup
+        prev_sell_setup = sell_setup
+
+    return {"fast_ma": fast_ma, "slow_ma": slow_ma, "atr": atr14, "signals": signals}
+
+
+def evaluate_sandeep_pro_v3(
+    df: pd.DataFrame,
+    symbol: str,
+    exchange: str,
+    tf: str,
+    fast_len: int = 10,
+    slow_len: int = 20,
+    frequency: str = "Balanced",
+    atr_mult: float = 1.8,
+    target_mult: float = 2.0,
+) -> dict[str, Any] | None:
+    """Evaluate Sandeep Clean BUY SELL Confirmation Pro v3 for the Screener table."""
+    if df is None or len(df) < 25:
+        return None
+    cols = {str(c).lower(): c for c in df.columns}
+    if not {"open", "high", "low", "close"}.issubset(cols):
+        return None
+    work = df[[cols["open"], cols["high"], cols["low"], cols["close"]]].dropna()
+    if len(work) < 25:
+        return None
+    ts_col = cols.get("timestamp")
+    ts_vals = df.loc[work.index, ts_col].tolist() if ts_col is not None else (work.index.tolist() if isinstance(work.index, pd.DatetimeIndex) else None)
+    vol_col = cols.get("volume")
+    volumes = pd.to_numeric(df.loc[work.index, vol_col], errors="coerce").fillna(0).to_numpy(dtype=np.float64) if vol_col else None
+
+    opens = work.iloc[:, 0].to_numpy(dtype=np.float64)
+    highs = work.iloc[:, 1].to_numpy(dtype=np.float64)
+    lows = work.iloc[:, 2].to_numpy(dtype=np.float64)
+    closes = work.iloc[:, 3].to_numpy(dtype=np.float64)
+    n = len(closes)
+
+    out = compute_sandeep_pro_v3_signals(
+        opens, highs, lows, closes, volumes, ts_vals,
+        fast_len=fast_len, slow_len=slow_len, frequency=frequency, atr_mult=atr_mult, target_mult=target_mult,
+    )
+    sigs = out["signals"]
+    fast_ma, slow_ma, atr14 = out["fast_ma"], out["slow_ma"], out["atr"]
+
+    if sigs:
+        last_s = sigs[-1]
+        is_buy = last_s["side"] == 1
+        entry_price = last_s["entry"]
+        sl_price = last_s["sl"]
+        target_price = last_s["target"]
+        entry_idx = last_s["i"]
+        fresh_signal = ("BUY" if is_buy else "SELL") if entry_idx == n - 1 else None
+    else:
+        is_buy = bool(fast_ma[-1] >= slow_ma[-1])
+        entry_price = float(closes[-1])
+        risk = max(float(atr14[-1]) * float(atr_mult), entry_price * 0.002)
+        sl_price = entry_price - risk if is_buy else entry_price + risk
+        target_price = entry_price + risk * float(target_mult) if is_buy else entry_price - risk * float(target_mult)
+        entry_idx = n - 1
+        fresh_signal = None
+
+    trend = "BUY" if is_buy else "SELL"
+    ltp = float(closes[-1])
+    pnl = (ltp - entry_price) if is_buy else (entry_price - ltp)
+    signal_gap = abs(ltp - float(fast_ma[-1]))
+    gap_pct = (signal_gap / ltp * 100.0) if ltp > 0 else 999.0
+    ready_for_trade = (fresh_signal is None) and (gap_pct <= READY_GAP_PCT)
+    status = "FRESH BUY" if fresh_signal == "BUY" else ("FRESH SELL" if fresh_signal == "SELL" else ("READY -> SELL" if (ready_for_trade and is_buy) else ("READY -> BUY" if ready_for_trade else ("BUY ACTIVE" if is_buy else "SELL ACTIVE"))))
+    breakout = "BREAK UP" if (fresh_signal == "BUY" or (is_buy and ltp >= target_price)) else ("BREAK DOWN" if (fresh_signal == "SELL" or ((not is_buy) and ltp <= target_price)) else "-")
+
+    entry_time = "-"
+    if ts_vals and 0 <= entry_idx < len(ts_vals) and ts_vals[entry_idx] is not None:
+        try:
+            rt = ts_vals[entry_idx]
+            dt = datetime.fromtimestamp(float(rt), tz=UTC) + _IST if isinstance(rt, (int, float)) else pd.to_datetime(rt).to_pydatetime()
+            if dt.tzinfo is not None and not isinstance(rt, (int, float)):
+                dt = dt.astimezone(UTC) + _IST
+            entry_time = dt.strftime("%d %b, %I:%M %p")
+        except Exception:
+            pass
+
+    spark = [[round(float(opens[k]), 2), round(float(highs[k]), 2), round(float(lows[k]), 2), round(float(closes[k]), 2)] for k in range(max(0, n - 24), n)]
+    return {
+        "symbol": symbol,
+        "exchange": exchange,
+        "instrument_type": _OPT_MONEYNESS.get((symbol, exchange), "INDEX" if exchange.endswith("_INDEX") else ("OPT" if exchange in ("NFO", "BFO") else "EQUITY")),
+        "sector": _sector_for(symbol, exchange),
+        "tf": tf,
+        "trend": trend,
+        "status": status,
+        "ready": ready_for_trade or (fresh_signal is not None),
+        "fresh": fresh_signal,
+        "breakout": breakout,
+        "entry_time": entry_time,
+        "ltp": round(ltp, 2),
+        "change_pct": 0.0,
+        "score": 85 if fresh_signal else (75 if ready_for_trade else 55),
+        "spark": spark,
+        "entry": round(entry_price, 2),
+        "pnl": round(pnl, 2),
+        "sl": round(sl_price, 2),
+        "target": round(target_price, 2),
+        "signal_gap": round(signal_gap, 2),
+        "gap_pct": round(gap_pct, 2),
+        "next_flip_label": "Slow MA",
+        "next_flip_price": round(float(slow_ma[-1]), 2),
+        "ha_candle": "GREEN" if closes[-1] >= opens[-1] else "RED",
+    }
+
+
 def _fetch_history_df(symbol: str, exchange: str, tf: str) -> pd.DataFrame | None:
     """Fetch OHLC history via Shoonya/OpenAlgo first, then Yahoo fallback for NSE stocks."""
     try:
@@ -993,12 +1315,16 @@ def scan_universe(
     atr_mult: float | None = None,
     atr_period: float | None = None,
     target_mult: float | None = None,
+    strategy: str = "sp_bot",
+    fast_len: int = 10,
+    slow_len: int = 20,
+    frequency: str = "Balanced",
 ) -> dict[str, Any]:
     """Scan only the active universe using cached history + optional live multiquotes."""
     global _ACTIVE_TARGET
     _ACTIVE_TARGET = (universe, tf)
 
-    cache_key = (universe, tf, atr_mult, atr_period, target_mult)
+    cache_key = (universe, tf, atr_mult, atr_period, target_mult, strategy, fast_len, slow_len, frequency)
     if not force and cache_key in _CACHE:
         ts, cached = _CACHE[cache_key]
         if time.time() - ts < 2:
@@ -1040,16 +1366,29 @@ def scan_universe(
                 df = _apply_live_tick_to_bars(sym, exch, tf, bars, live_ltps.get((sym, exch)))
                 is_opt = exch in ("NFO", "BFO")
                 is_idx = exch.endswith("_INDEX")
-                res = evaluate_sp_bot(
-                    df,
-                    sym,
-                    exch,
-                    tf,
-                    atr_mult=atr_mult if atr_mult is not None else (OPT_ATR_MULT if is_opt else (IDX_ATR_MULT if is_idx else DEFAULT_ATR_MULT)),
-                    atr_period=atr_period if atr_period is not None else (OPT_ATR_PERIOD if is_opt else (IDX_ATR_PERIOD if is_idx else DEFAULT_ATR_PERIOD)),
-                    target_mult=target_mult if target_mult is not None else (OPT_TARGET_MULT if is_opt else (IDX_TARGET_MULT if is_idx else DEFAULT_TARGET_MULT)),
-                    linreg_len=OPT_LINREG_LEN if is_opt else 0,
-                )
+                if strategy == "sandeep_v3":
+                    res = evaluate_sandeep_pro_v3(
+                        df,
+                        sym,
+                        exch,
+                        tf,
+                        fast_len=fast_len,
+                        slow_len=slow_len,
+                        frequency=frequency,
+                        atr_mult=atr_mult if atr_mult is not None else 1.8,
+                        target_mult=target_mult if target_mult is not None else 2.0,
+                    )
+                else:
+                    res = evaluate_sp_bot(
+                        df,
+                        sym,
+                        exch,
+                        tf,
+                        atr_mult=atr_mult if atr_mult is not None else (OPT_ATR_MULT if is_opt else (IDX_ATR_MULT if is_idx else DEFAULT_ATR_MULT)),
+                        atr_period=atr_period if atr_period is not None else (OPT_ATR_PERIOD if is_opt else (IDX_ATR_PERIOD if is_idx else DEFAULT_ATR_PERIOD)),
+                        target_mult=target_mult if target_mult is not None else (OPT_TARGET_MULT if is_opt else (IDX_TARGET_MULT if is_idx else DEFAULT_TARGET_MULT)),
+                        linreg_len=OPT_LINREG_LEN if is_opt else 0,
+                    )
                 if res:
                     rk = (res["symbol"].upper(), res["exchange"].upper())
                     if rk not in seen_results:

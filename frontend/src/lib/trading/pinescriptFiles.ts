@@ -15,7 +15,7 @@
  */
 
 import { fetchCSRFToken } from '@/api/client'
-import { transpilePineToOpenScript } from './pinescriptTranspiler'
+import { compilePineScript, kindOfPine, normalisePineSource } from '../pinescript'
 
 export interface StoredScript {
   file: string
@@ -118,13 +118,13 @@ export const MAX_SOURCE_BYTES = 256 * 1024
 
 /** Turns a name a trader typed into the file name the routes use. */
 export function fileNameFor(typed: string): string {
-  const trimmed = typed.trim().replace(/\.oscript$/i, '')
-  return `${trimmed}.oscript`
+  const trimmed = typed.trim().replace(/\.(?:pine|oscript)$/i, '').replace(/\s+/g, '_')
+  return `${trimmed}.pine`
 }
 
 /** Why a name will not be accepted, or null when it will. */
 export function nameProblem(typed: string): string | null {
-  const stem = typed.trim().replace(/\.oscript$/i, '')
+  const stem = typed.trim().replace(/\.(?:pine|oscript)$/i, '').replace(/\s+/g, '_')
   if (!stem) return 'Give the script a name.'
   if (!NAME_PATTERN.test(stem)) {
     return 'A name can hold letters, digits, dots, dashes and underscores, and starts with a letter or a digit.'
@@ -175,8 +175,7 @@ export async function listScripts(signal?: AbortSignal): Promise<StoredScript[]>
  * language's rule and a second copy of it is a second answer.
  */
 export async function normalise(source: string): Promise<string> {
-  const { normaliseSource } = await import('openalgo-script')
-  return normaliseSource(source)
+  return normalisePineSource(source)
 }
 
 /** One script's source, in the normal form the editor and the compiler share. */
@@ -273,78 +272,31 @@ export async function deleteScript(file: string): Promise<void> {
  * mistake and sometimes four, and reporting them one at a time turns a single
  * read-through into four saves.
  */
-function toEditorDiagnostics(
-  items: ReadonlyArray<{
-    code: string
-    severity: string
-    span?: { line?: number; column?: number; length?: number }
-    message: string
-    fix: string
-  }>,
-  source: string
-): EditorDiagnostic[] {
-  const lines = source.split('\n')
-  return items.map((one) => ({
-    code: one.code,
-    severity: one.severity === 'error' ? 'error' : 'warning',
-    line: one.span?.line ?? 1,
-    column: one.span?.column ?? 1,
-    length: Math.max(1, one.span?.length ?? 1),
-    message: one.message,
-    fix: one.fix,
-    sourceLine: lines[(one.span?.line ?? 1) - 1] ?? '',
-  }))
+async function sha256SourceHash(text: string): Promise<string> {
+  const normalized = normalisePineSource(text)
+  const data = new TextEncoder().encode(normalized)
+  const digest = await crypto.subtle.digest('SHA-256', data)
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+  return `sha256:${hex}`
 }
 
 export async function compileSource(file: string, source: string): Promise<CompileResult> {
-  if (isPineScript(source)) {
-    const translated = await translatePineAndCompile(file, source)
-    return {
-      ...translated.compiled,
-      compiledSource: translated.converted ? translated.source : undefined,
-    }
+  const result = compilePineScript(file, source)
+  let serializedProgram: string | undefined
+  if (result.ok && result.program) {
+    const hash = await sha256SourceHash(source)
+    serializedProgram = JSON.stringify({
+      ...result.program,
+      source: { hash },
+    })
   }
-
-  const { sourceFile, lex, parseTokens, check, emit, canonicalise, DiagnosticBag } = await import(
-    'openalgo-script'
-  )
-
-  const handle = sourceFile(file, source)
-  const bag = new DiagnosticBag()
-  const tokens = lex(handle, bag)
-  const tree = parseTokens(handle, tokens, bag)
-  const checked = check(handle, tree, bag)
-  const emitted = emit(handle, checked, bag, {})
-
-  const diagnostics = toEditorDiagnostics(bag.ordered(), source)
-
-  const errors = diagnostics.filter((one) => one.severity === 'error')
-  const ok = errors.length === 0 && emitted.program !== undefined
-  const firstError = errors[0] ?? diagnostics[0]
-
   return {
-    ok,
-    diagnostics,
-    // The canonical encoding, taken from the language rather than from
-    // JSON.stringify, and only for a script that would actually run. The
-    // encoder is the one a program's hash is defined over; a host that wrote
-    // its own would agree with it until the first number that reads back two
-    // ways.
-    program: ok ? canonicalText(canonicalise, emitted.program) : undefined,
-    // Taken from the compiled program, which is the language's own answer,
-    // falling back to the declaration the lexer found when nothing compiled.
-    kind:
-      (emitted.program?.meta?.kind as ScriptKind | undefined) ??
-      (await kindOf(source)) ??
-      undefined,
-    line: firstError?.line,
-    // A program that did not come out, with nothing filed against the script,
-    // is the compiler's own fault rather than the author's, and saying nothing
-    // at all would leave them staring at a panel with no opinion.
-    problem:
-      emitted.program === undefined && diagnostics.length === 0
-        ? 'This script did not compile, and the compiler gave no reason. Please report it.'
-        : undefined,
+    ok: result.ok,
+    diagnostics: result.diagnostics,
+    kind: result.kind,
+    line: result.line,
+    program: serializedProgram,
+    compiledSource: result.ok ? normalisePineSource(source) : undefined,
   }
 }
 
@@ -357,15 +309,6 @@ export async function compileSource(file: string, source: string): Promise<Compi
  * save down with it: the script is written, no program is stored, and the
  * script reads as not runnable, which is the truth.
  */
-function canonicalText(encode: (value: unknown) => string, program: unknown): string | undefined {
-  if (program === undefined) return undefined
-  try {
-    return encode(program)
-  } catch {
-    return undefined
-  }
-}
-
 /** The prefix that marks a chart indicator as one of the trader's own scripts. */
 const ID_PREFIX = 'pinescript:'
 
@@ -380,25 +323,14 @@ const ID_PREFIX = 'pinescript:'
  * collide with one of the chart's built-in ids.
  */
 export function idForScript(file: string): string {
-  return `${ID_PREFIX}${file.replace(/\.oscript$/, '')}`
+  return `${ID_PREFIX}${file.replace(/\.(?:pine|oscript)$/i, '')}`
 }
 
-/**
- * The script an indicator id names, or null when the id is not one of ours.
- *
- * The exact inverse of `idForScript`, and it lives beside it so the pair cannot
- * drift: the chart hands back an indicator id when somebody asks to see the
- * code behind a study, and a second place that took the prefix apart by hand
- * would keep working right up to the day the prefix changed.
- *
- * Null for a built-in study, which is the honest answer: the chart ships a
- * hundred of them and none was written in a file anybody can open.
- */
 export function fileForScriptId(indicatorId: string): string | null {
   if (!indicatorId.startsWith(ID_PREFIX)) return null
   const stem = indicatorId.slice(ID_PREFIX.length)
   if (!NAME_PATTERN.test(stem)) return null
-  return `${stem}.oscript`
+  return `${stem}.pine`
 }
 
 /**
@@ -473,112 +405,31 @@ export interface PineTranslationResult {
  */
 export async function importPineScript(file: string, pineSource: string): Promise<PineImportResult> {
   const prepared = normalisePineVersion(pineSource)
-  const { importScript } = await import('openalgo-script')
-  const imported = importScript(prepared, { name: file })
-  const importErrors = imported.findings.filter((one) => one.severity === 'error')
-
-  // If the built-in importer succeeded with zero errors, keep its exact output.
-  if (imported.source.trim() && importErrors.length === 0) {
-    return { source: imported.source, diagnostics: toEditorDiagnostics(imported.findings, prepared) }
+  const compiled = compilePineScript(file, prepared)
+  if (compiled.ok) {
+    return { source: prepared, diagnostics: compiled.diagnostics }
   }
-
-  // Otherwise run our extended Pine Script v5/v6 transpiler (supports pivots,
-  // boxes, labels, plotchar, plotshape, barcolor, str.tostring, etc.).
-  const transpiled = transpilePineToOpenScript(prepared)
-  if (transpiled.trim()) {
-    const compiled = await compileSource(file, transpiled)
-    if (compiled.ok) {
-      return { source: transpiled, diagnostics: [] }
-    }
+  return {
+    source: '',
+    diagnostics: compiled.diagnostics,
+    problem: compiled.diagnostics[0]?.message || 'Could not parse this Pine Script.',
   }
-
-  const diagnostics = toEditorDiagnostics(imported.findings, prepared)
-  if (!imported.source.trim()) {
-    return {
-      source: '',
-      diagnostics,
-      problem: diagnostics[0]?.message || 'Could not translate this Pine Script.',
-    }
-  }
-  return { source: imported.source, diagnostics }
 }
 
-/**
- * Translate Pine Script into Pine Script and compile it in one pass,
- * merging any importer notices with compiler diagnostics.
- */
 export async function translatePineAndCompile(
   file: string,
   pineSource: string
 ): Promise<PineTranslationResult> {
-  const imported = await importPineScript(file, pineSource)
-  if (!imported.source) {
-    return {
-      converted: false,
-      source: pineSource,
-      compiled: {
-        ok: false,
-        diagnostics: imported.diagnostics,
-        line: imported.diagnostics[0]?.line,
-        problem: imported.problem,
-      },
-    }
-  }
-
-  const compiled = await compileSource(file, imported.source)
-  const seen = new Set<string>()
-  const diagnostics: EditorDiagnostic[] = []
-  for (const item of [...imported.diagnostics, ...compiled.diagnostics]) {
-    const key = `${item.code}:${item.line}:${item.message}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    diagnostics.push(item)
-  }
-
-  const errors = diagnostics.filter((one) => one.severity === 'error')
-  const ok = compiled.ok && errors.length === 0
+  const compiled = await compileSource(file, pineSource)
   return {
-    converted: true,
-    source: imported.source,
-    compiled: {
-      ...compiled,
-      ok,
-      program: ok ? compiled.program : undefined,
-      diagnostics,
-      line: errors[0]?.line ?? compiled.line,
-    },
+    converted: compiled.ok,
+    source: compiled.ok ? (compiled.compiledSource ?? pineSource) : pineSource,
+    compiled,
   }
 }
 
-/**
- * Which kind a source declares, asked of the language rather than guessed.
- *
- * The lexer already tells a reserved word from a name, so the declaration is
- * the first token that is one of the two. A regular expression over the text
- * would be a second, worse implementation of the language: it would find the
- * word inside a comment or a string and be wrong in a way nobody would think
- * to test.
- */
 export async function kindOf(source: string): Promise<ScriptKind | null> {
-  if (isPineScript(source)) {
-    // Strip single-line and block comments so commented declarations are ignored.
-    const withoutComments = source
-      .replace(/\/\*[\s\S]*?\*\//g, ' ')
-      .replace(/\/\/[^\n]*/g, '')
-    if (/^\s*strategy\s*\(/m.test(withoutComments)) return 'strategy'
-    if (/^\s*(?:indicator|study)\s*\(/m.test(withoutComments)) return 'study'
-  }
-  try {
-    const { sourceFile, lex, DiagnosticBag } = await import('openalgo-script')
-    const tokens = lex(sourceFile('kind.oscript', source), new DiagnosticBag())
-    for (const token of tokens) {
-      if (token.kind === 'study' || token.kind === 'strategy') return token.kind
-    }
-  } catch {
-    // A source that will not lex has no kind to report, which the caller draws
-    // as no badge rather than as a wrong one.
-  }
-  return null
+  return kindOfPine(source)
 }
 
 /**
@@ -592,7 +443,7 @@ export async function kindOf(source: string): Promise<ScriptKind | null> {
 function titleFrom(name: string): string {
   const words = name
     .trim()
-    .replace(/\.oscript$/i, '')
+    .replace(/\.(?:pine|oscript)$/i, '')
     .replace(/[-_]+/g, ' ')
     .trim()
   return words.charAt(0).toUpperCase() + words.slice(1)

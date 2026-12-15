@@ -320,41 +320,10 @@ class Engine:
     """
 
     def __init__(self) -> None:
-        extra = os.getenv("PINESCRIPT_ENGINE_PATH")
-        if extra and extra not in sys.path:
-            sys.path.insert(0, extra)
-        try:
-            from openscript import dates as calendar
-            from openscript.adapter.serving import Serving
-            from openscript.adapter.sessions import SESSION_FACTS, SESSION_FIRST, session_from
-            from openscript.adapter.spellings import Malformed
-            from openscript.civil import (
-                MAX_INSTANT,
-                day_number,
-                fields_at,
-                instant_at,
-                whole_instant,
-            )
-            from openscript.contracts import Bar, BarState
-            from openscript.dates import NAMES as CALENDAR_READS
-            from openscript.hours import standing_in
-            from openscript.inputs import utc_time
-            from openscript.run import load_text
-            from openscript.strategy import (
-                Identity,
-                IntentBar,
-                Ledger,
-                LedgerOptions,
-                OrderFrame,
-            )
-            from openscript.verify import capabilities
-            from openscript.zones import READABLE, named
-        except ImportError as missing:
-            raise Refusal(
-                "The Pine Script engine is not installed on this server, so nothing can run a "
-                "compiled script yet. Install it, or set PINESCRIPT_ENGINE_PATH to the folder "
-                f"that holds it. ({missing})"
-            ) from missing
+        raise Refusal(
+            "OpenScript has been removed from this project. Pine Script studies and "
+            "strategies run directly in the browser Pine Script engine and backtester."
+        )
 
         self.load_text = load_text
         self.Serving = Serving

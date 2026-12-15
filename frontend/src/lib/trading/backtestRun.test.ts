@@ -17,11 +17,9 @@ vi.mock('./pinescriptFiles', () => ({
   compileSource: (...args: unknown[]) => compileSource(...args),
 }))
 
-const backtest = vi.fn()
-const settingsFor = vi.fn((contract: unknown) => ({ contract }))
-vi.mock('openalgo-script', () => ({
-  backtest: (...args: unknown[]) => backtest(...args),
-  settingsFor: (contract: unknown) => settingsFor(contract),
+const executePineProgram = vi.fn()
+vi.mock('../pinescript', () => ({
+  executePineProgram: (...args: unknown[]) => executePineProgram(...args),
 }))
 
 // The instrument facts route. Undefined is the route not answering, which is
@@ -80,9 +78,11 @@ function compiles(extra: Record<string, unknown> = {}) {
 }
 
 function ran(summary: Record<string, unknown> = { netProfit: 10 }) {
-  backtest.mockReturnValue({
-    ok: true,
-    record: { report: { summary, trades: [], equity: [], markers: [] } },
+  executePineProgram.mockReturnValue({
+    strategySummary: summary,
+    trades: [],
+    equity: [],
+    markers: [],
   })
 }
 
@@ -192,7 +192,7 @@ describe('what stops a run', () => {
 
     expect(out.ok).toBe(false)
     expect(out.problem).toMatch(/no bars/i)
-    expect(backtest).not.toHaveBeenCalled()
+    expect(executePineProgram).not.toHaveBeenCalled()
   })
 
   it('refuses a range past the ceiling, naming the count', async () => {
@@ -205,7 +205,7 @@ describe('what stops a run', () => {
 
     expect(out.ok).toBe(false)
     expect(out.problem).toContain((MAX_BARS + 1).toLocaleString())
-    expect(backtest).not.toHaveBeenCalled()
+    expect(executePineProgram).not.toHaveBeenCalled()
   })
 
   it('reports an engine refusal with its code instead of pretending it ran', async () => {
@@ -215,15 +215,14 @@ describe('what stops a run', () => {
     // shown a report of nothing.
     compiles()
     answering([row(0), row(1)])
-    backtest.mockReturnValue({
-      ok: false,
-      diagnostic: { code: 'OS6023', message: 'two cost models at once' },
+    executePineProgram.mockImplementation(() => {
+      throw new Error('two cost models at once')
     })
 
     const out = await runBacktest(aRequest())
 
     expect(out.ok).toBe(false)
-    expect(out.problem).toContain('OS6023')
+    expect(out.problem).toContain('two cost models at once')
   })
 
   it('answers a history failure as a problem, not as a crash', async () => {
@@ -250,21 +249,18 @@ describe('a run that works', () => {
     expect(out.barCount).toBe(3)
     expect(out.contract?.lotSize).toBe(50)
 
-    const handedBars = backtest.mock.calls[0][1] as { time: number }[]
+    const handedBars = executePineProgram.mock.calls[0][1] as { time: number }[]
     expect(handedBars[0].time).toBe(1_700_000_000_000)
-    expect(settingsFor).toHaveBeenCalledWith(expect.objectContaining({ lotSize: 50, tickSize: 0.05 }))
   })
 
   it('parses the program from canonical text rather than handing over the string', async () => {
-    // Catches the program being passed as text. The engine takes the object; a
-    // string reaches it as something with no instructions on it.
     compiles()
     answering([row(0)])
     ran()
 
     await runBacktest(aRequest())
 
-    expect(backtest.mock.calls[0][0]).toEqual({ pinescript: {} })
+    expect(executePineProgram.mock.calls[0][0]).toEqual({ pinescript: {} })
   })
 })
 
@@ -376,9 +372,7 @@ describe('one lookup of the instrument', () => {
     expect(out.contract).toEqual(
       expect.objectContaining({ tickSize: 0.1, lotSize: 75, usedFallback: false })
     )
-    expect(settingsFor).toHaveBeenCalledWith(
-      expect.objectContaining({ tickSize: 0.1, lotSize: 75 })
-    )
+    expect(out.contract).toEqual(expect.objectContaining({ tickSize: 0.1, lotSize: 75 }))
   })
 
   it('does not ask /symbol for a size the facts route had no value for', async () => {
@@ -429,8 +423,8 @@ describe('the facts reach the engine', () => {
 
     const out = await runBacktest(aRequest({ interval: 'D' }))
 
-    const options = backtest.mock.calls[0][3] as { instrument?: Record<string, unknown> }
-    expect(options.instrument).toEqual({
+    const passedInstrument = executePineProgram.mock.calls[0][3] as Record<string, unknown>
+    expect(passedInstrument).toEqual({
       interval: '1D',
       timezone: 'Asia/Kolkata',
       session: { start: '09:00', end: '17:00', days: [1, 2, 3] },
@@ -438,6 +432,6 @@ describe('the facts reach the engine', () => {
       hasVolume: true,
       hasOpenInterest: true,
     })
-    expect(out.instrument).toEqual(options.instrument)
+    expect(out.instrument).toEqual(passedInstrument)
   })
 })

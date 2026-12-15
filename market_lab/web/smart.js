@@ -1047,7 +1047,7 @@ async function tload() {
 function tsel(idx) {
   const list = (idx ? TLIST : SLIST) || [];
   $("tstrat").innerHTML = (idx ? `<option value="candidate">★ Nifty intraday · Index ORB</option>` : `<option value="candidate">★ Swing system · VCP</option>`) +
-    list.map(s => s === "SP BOT" ? `<option value="SP BOT">⚡ SP BOT (HA · ATR Trailing)</option>` : `<option value="${esc(s)}">${idx ? "Intraday · " : "Swing · "}${esc(s)}</option>`).join("");
+    list.map(s => s === "SP BOT" ? `<option value="SP BOT">⚡ SP BOT (HA · ATR Trailing)</option>` : s === "Sandeep Clean Pro v3" ? `<option value="Sandeep Clean Pro v3">🎯 Sandeep Clean Pro v3</option>` : `<option value="${esc(s)}">${idx ? "Intraday · " : "Swing · "}${esc(s)}</option>`).join("");
   $("texit").innerHTML = '<option value="">Default exit</option>' + (idx ? [["rr15", "Target 1.5R"], ["rr2", "Target 2R"], ["rr3", "Target 3R"], ["trail", "Trailing stop"], ["eod", "Hold to 15:15"]] : Object.entries(SEXITS))
     .map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("");
   $("tstrat").value = TSTRAT; $("texit").value = TEXIT;

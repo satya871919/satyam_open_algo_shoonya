@@ -84,7 +84,10 @@ ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")
 
 def stem(script: str) -> str:
     """A script's name without the extension every script carries."""
-    return script[: -len(".oscript")] if script.endswith(".oscript") else script
+    for ext in (".pine", ".oscript"):
+        if script.endswith(ext):
+            return script[: -len(ext)]
+    return script
 
 
 def new_token() -> str:

@@ -34,20 +34,29 @@
  * because the chart only ever judges an alert on a bar's first tick.
  */
 
-import type { IndicatorAttachContext } from 'openalgo-charts'
 import type {
-  ChartAdapterOptions,
-  ChartAlertContext,
-  ChartAlertSpec,
-  ChartBar,
-  ChartCalcContext,
-  ChartDescriptor,
-  ChartSettings,
-  ChartStore,
-  ChartValues,
-} from 'openalgo-script/adapters/charts'
+  Bar as ChartBar,
+  IndicatorAlertContext as ChartAlertContext,
+  IndicatorAlertSpec as ChartAlertSpec,
+  IndicatorAttachContext,
+  IndicatorCalcContext as ChartCalcContext,
+  IndicatorDescriptor as ChartDescriptor,
+  IndicatorSettings as ChartSettings,
+  IndicatorStore as ChartStore,
+  IndicatorValues as ChartValues,
+} from 'openalgo-charts'
+import { compilePineScript, createPineChartDescriptor, type PineScriptProgram } from '../pinescript'
 import { cachedFacts, type InstrumentFacts, subscribeFacts } from './instrumentFacts'
-import { idForScript, importPineScript, isPineScript } from './pinescriptFiles'
+import { idForScript } from './pinescriptFiles'
+
+type ChartAdapterOptions = {
+  id: string
+  category?: string
+  simulateOrders?: boolean
+  resolveTime?: unknown
+  chartVersion?: string
+  instrument?: InstrumentFacts
+}
 
 /** One source the server is offering. `mtime` is what makes an edit reappear. */
 interface StoredScript {
@@ -96,43 +105,15 @@ function messageOf(error: unknown): string {
  * tests. A strategy that placed no orders would need no simulation and a study
  * that somehow placed them would, and both would be right.
  */
-function placesOrders(program: unknown): string | null {
-  const requires = (program as { requires?: unknown })?.requires
-  if (!Array.isArray(requires)) return null
-  const beyond = requires.filter((tag) => tag === 'orders')
-  return beyond.length > 0 ? String(beyond[0]) : null
+function placesOrders(program: PineScriptProgram): string | null {
+  return program.kind === 'strategy' ? 'orders' : null
 }
 
-/**
- * Compiles one source into the program an engine is handed.
- *
- * Throws with every diagnostic the compiler produced rather than the first.
- * A script usually has one mistake and sometimes has four, and reporting one
- * at a time turns a single read-through into four saves.
- */
-async function programFor(file: string, text: string): Promise<unknown> {
-  let sourceText = text
-  if (isPineScript(text)) {
-    const imported = await importPineScript(file, text)
-    if (!imported.source) {
-      throw new Error(imported.problem || 'Could not translate this Pine Script.')
-    }
-    sourceText = imported.source
-  }
-
-  const { sourceFile, lex, parseTokens, check, emit, DiagnosticBag, renderDiagnostics } =
-    await import('openalgo-script')
-
-  const source = sourceFile(file, sourceText)
-  const bag = new DiagnosticBag()
-  const tokens = lex(source, bag)
-  const tree = parseTokens(source, tokens, bag)
-  const checked = check(source, tree, bag)
-  const result = emit(source, checked, bag, {})
-
-  if (result.program === undefined) {
-    const rendered = renderDiagnostics(source, bag.ordered())
-    throw new Error(rendered || 'the script did not compile')
+async function programFor(file: string, text: string): Promise<PineScriptProgram> {
+  const result = compilePineScript(file, text)
+  if (!result.ok || !result.program) {
+    const first = result.diagnostics[0]
+    throw new Error(first ? `Line ${first.line}: ${first.message}` : 'The Pine Script did not compile.')
   }
   return result.program
 }
@@ -489,7 +470,7 @@ export function hostedStudy(
         indicatorId,
         alertId: spec.id,
         title: spec.title,
-        message: spec.message?.(ctx) ?? spec.title,
+        message: (typeof spec.message === 'function' ? spec.message(ctx) : spec.message) ?? spec.title,
         time: closed.time,
         index: from,
       }
@@ -604,7 +585,6 @@ export async function loadPineScriptStudies(): Promise<PineScriptLoad> {
   if (fresh.length === 0) return result
 
   const charts = await import('openalgo-charts')
-  const { descriptorFor } = await import('openalgo-script/adapters/charts')
   const resolveTime = wallClockReader(charts)
 
   for (const script of fresh) {
@@ -616,24 +596,6 @@ export async function loadPineScriptStudies(): Promise<PineScriptLoad> {
       const text = await response.text()
 
       const program = await programFor(script.file, text)
-
-      // **A strategy is registered like a study, and draws like one.** It has
-      // plots, a title and settings exactly as a study does, and until now none
-      // of them reached the chart: a trader who saved a strategy opened the
-      // indicator list and could not find it, so its lines came from a separate
-      // study they had to keep in step by hand.
-      //
-      // `simulateOrders` is what makes that safe. Without it the engine refuses
-      // a program that places orders, and with a destination that answered
-      // nothing it would run while never learning it holds a position: every
-      // close closing nothing, every entry allowed again on the next signal,
-      // and the plots wrong wherever they read the position. The language runs
-      // it against the venue its own backtest uses instead, so what is drawn
-      // here and what a report of the same script says are one answer.
-      //
-      // **It places nothing.** The venue is a simulation inside the browser;
-      // the chart has no route to the platform and is given none. Trading is
-      // what the strategies panel is for, and the panel says so on screen.
       const trades = placesOrders(program) !== null
 
       const id = idForScript(script.file)
@@ -642,14 +604,10 @@ export async function loadPineScriptStudies(): Promise<PineScriptLoad> {
         category: 'Pine Script',
         ...(trades ? { simulateOrders: true } : {}),
         resolveTime,
-        // Which chart this is drawn on. The adapter draws a band whose colour
-        // the script computes per bar, and every grid a study declares, only on
-        // a chart it knows has the hooks for them; told nothing, it refuses
-        // such a study before any bar runs (OS6024).
         chartVersion: charts.VERSION,
       }
       const descriptor = hostedStudy(id, (instrument) =>
-        descriptorFor(program as never, instrument ? { ...options, instrument } : options)
+        createPineChartDescriptor(program, instrument ? { ...options, instrument } : options)
       )
       // `hasSource` puts a braces button on this study's legend row, which the
       // chart turns into an `indicatorSource` event and the terminal turns back

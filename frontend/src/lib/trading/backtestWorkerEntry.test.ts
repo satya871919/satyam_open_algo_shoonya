@@ -11,12 +11,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BacktestMessage } from './backtestWorkerProtocol'
 
-const backtest = vi.fn()
-const settingsFor = vi.fn((contract: unknown) => ({ contract, inputs: {} }))
-vi.mock('openalgo-script', () => ({
-  backtest: (...args: unknown[]) => backtest(...args),
-  settingsFor: (contract: unknown) => settingsFor(contract),
-  isDiagnosticCode: () => false,
+const executePineProgram = vi.fn()
+vi.mock('../pinescript', () => ({
+  executePineProgram: (...args: unknown[]) => executePineProgram(...args),
 }))
 
 // Installs `self.onmessage`, as it does in a real worker.
@@ -43,7 +40,21 @@ const MESSAGE: BacktestMessage = {
   },
 }
 
-const report = { summary: { netProfit: 1 }, trades: [], equity: [], markers: [] }
+const report = {
+  strategySummary: {
+    netProfit: 1,
+    totalTrades: 0,
+    winningTrades: 0,
+    losingTrades: 0,
+    winRate: 0,
+    maxDrawdown: 0,
+    initialCapital: 100000,
+    finalEquity: 100001,
+  },
+  trades: [],
+  equity: [],
+  markers: [],
+}
 
 let posted: ReturnType<typeof vi.fn>
 
@@ -64,18 +75,16 @@ async function deliver(message: BacktestMessage): Promise<void> {
 
 describe('the worker', () => {
   it('hands the engine the instrument facts from the message', async () => {
-    // THE DEFECT. The worker called the engine with empty options, so a run on
-    // a worker had no interval, zone or session whatever the page had read.
-    backtest.mockReturnValue({ ok: true, record: { report, diagnostics: [] } })
+    executePineProgram.mockReturnValue(report)
 
     await deliver(MESSAGE)
 
-    expect(backtest).toHaveBeenCalledTimes(1)
-    expect(backtest.mock.calls[0][3]).toEqual({ instrument: MESSAGE.instrument })
+    expect(executePineProgram).toHaveBeenCalledTimes(1)
+    expect(executePineProgram.mock.calls[0][3]).toEqual(MESSAGE.instrument)
   })
 
   it('answers the report and says the run was not stopped', async () => {
-    backtest.mockReturnValue({ ok: true, record: { report, diagnostics: [] } })
+    executePineProgram.mockReturnValue(report)
 
     await deliver(MESSAGE)
 

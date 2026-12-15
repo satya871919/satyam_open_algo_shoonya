@@ -1,4 +1,4 @@
-import { BarChart3, BookOpen, FileText, Radar, Search, Zap } from 'lucide-react'
+import { BarChart3, BookOpen, FileText, FlaskConical, Radar, Search, Zap } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { Badge } from '@/components/ui/badge'
@@ -253,6 +253,16 @@ export default function Dashboard() {
       iconBg: 'bg-blue-500/20',
       iconColor: 'text-blue-500',
       borderColor: 'border-blue-500/20 hover:border-blue-500/40',
+    },
+    {
+      href: '/sp-screener-backtest',
+      label: 'Screener Backtest',
+      description: '6-month Futures P&L, lot size, slippage & margin report',
+      icon: FlaskConical,
+      gradient: 'from-emerald-500/10 to-emerald-500/5 hover:from-emerald-500/20 hover:to-emerald-500/10',
+      iconBg: 'bg-emerald-500/20',
+      iconColor: 'text-emerald-500',
+      borderColor: 'border-emerald-500/20 hover:border-emerald-500/40',
     },
     {
       href: '/logs/latency',

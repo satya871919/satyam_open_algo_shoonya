@@ -156,7 +156,7 @@ function withoutCarriageReturns(text: string): string {
  * the server, the chart's indicator id and any error message will say.
  */
 function stemOf(file: string): string {
-  return file.replace(/\.oscript$/, '')
+  return file.replace(/\.(?:pine|oscript)$/i, '')
 }
 
 /**

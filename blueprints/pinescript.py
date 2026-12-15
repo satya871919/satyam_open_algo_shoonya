@@ -121,7 +121,7 @@ def _rejected(filename: str):
             "status": "error",
             "message": (
                 f"Invalid script name {filename!r}. A name is letters, digits, "
-                "dot, dash or underscore, and ends in .oscript"
+                "dot, dash or underscore, and ends in .pine"
             ),
         }
     ), 400

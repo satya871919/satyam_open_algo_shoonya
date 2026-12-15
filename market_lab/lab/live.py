@@ -98,6 +98,87 @@ def _walk(g, ie, s, e, r, xe, mode):
     return xe, C[xe], "15:15 exit", tgt
 
 
+def sandeep_pro_v3_trades(sym, tf="5m", fast_len=10, slow_len=20, frequency="Balanced", atr_mult=1.8, target_mult=2.0, exit_mode=None):
+    """Run Sandeep Clean BUY SELL Confirmation Pro v3 on the chart's exact candles."""
+    from market_lab.sm import feed as SM_FEED
+    from services.sp_screener_service import compute_sandeep_pro_v3_signals
+
+    ch = SM_FEED.chart(sym, tf)
+    candles = ch.get("candles") or []
+    if len(candles) < 25:
+        return {"trades": [], "tstop": [], "note": "Not enough candles for Sandeep Clean Pro v3."}
+
+    ts = [int(c["time"]) for c in candles]
+    opens = np.array([float(c["open"]) for c in candles], dtype=np.float64)
+    highs = np.array([float(c["high"]) for c in candles], dtype=np.float64)
+    lows = np.array([float(c["low"]) for c in candles], dtype=np.float64)
+    closes = np.array([float(c["close"]) for c in candles], dtype=np.float64)
+    volumes = np.array([float(c.get("volume", 0) or 0) for c in candles], dtype=np.float64)
+
+    res = compute_sandeep_pro_v3_signals(
+        opens, highs, lows, closes, volumes, ts,
+        fast_len=int(fast_len), slow_len=int(slow_len), frequency=frequency,
+        atr_mult=float(atr_mult), target_mult=float(target_mult),
+    )
+    sigs = res["signals"]
+    fast_ma = res["fast_ma"]
+    tgt_r = EXITS.get(exit_mode) if exit_mode in EXITS and EXITS[exit_mode] else float(target_mult)
+    cost = cost_frac(sym)
+    out = []
+    for idx_s, s in enumerate(sigs):
+        i, side, e, sl = s["i"], s["side"], s["entry"], s["sl"]
+        r = max(0.05, abs(e - sl))
+        tgt = e + side * r * tgt_r
+        next_i = sigs[idx_s + 1]["i"] if idx_s + 1 < len(sigs) else None
+        if next_i is None:
+            # Check if SL or T3 hit on subsequent bars
+            closed_trade = None
+            for k in range(i + 1, len(closes)):
+                hit_sl = lows[k] <= sl if side > 0 else highs[k] >= sl
+                hit_t3 = highs[k] >= tgt if side > 0 else lows[k] <= tgt
+                if hit_t3 or hit_sl:
+                    px = tgt if hit_t3 else sl
+                    gross = side * (px - e) / r
+                    net = gross - cost * e / r
+                    pct_net = side * (px - e) / max(0.01, e) * 100 - cost * 100
+                    closed_trade = {
+                        "side": side, "t_in": ts[i], "p_in": round(e, 2), "stop": round(sl, 2), "target": round(tgt, 2),
+                        "t_out": ts[k], "p_out": round(px, 2), "R": round(float(net), 2), "pct": round(float(pct_net), 2),
+                        "gross": round(float(gross), 2), "reason": "Target hit" if hit_t3 else "SL hit",
+                        "status": "CLOSED", "risk_pct": round(r / max(0.01, e) * 100, 2), "strat": "Sandeep Clean Pro v3",
+                    }
+                    break
+            out.append(closed_trade or {
+                "side": side, "t_in": ts[i], "p_in": round(e, 2), "stop": round(sl, 2), "target": round(tgt, 2),
+                "status": "OPEN", "reason": "Sandeep Pro v3 active", "risk_pct": round(r / max(0.01, e) * 100, 2),
+                "strat": "Sandeep Clean Pro v3",
+            })
+        else:
+            px = float(closes[next_i])
+            gross = side * (px - e) / r
+            net = gross - cost * e / r
+            pct_net = side * (px - e) / max(0.01, e) * 100 - cost * 100
+            out.append({
+                "side": side, "t_in": ts[i], "p_in": round(e, 2), "stop": round(sl, 2), "target": round(tgt, 2),
+                "t_out": ts[next_i], "p_out": round(px, 2), "R": round(float(net), 2), "pct": round(float(pct_net), 2),
+                "gross": round(float(gross), 2), "reason": "Signal flip", "status": "CLOSED",
+                "risk_pct": round(r / max(0.01, e) * 100, 2), "strat": "Sandeep Clean Pro v3",
+            })
+
+    closed = [x["R"] for x in out if x["status"] == "CLOSED"]
+    closed_pct = [x["pct"] for x in out if x["status"] == "CLOSED" and x.get("pct") is not None]
+    summ = {
+        "n": len(closed),
+        "win": round(100 * np.mean([r > 0 for r in closed]), 1) if closed else None,
+        "avgR": round(float(np.mean(closed)), 3) if closed else None,
+        "totR": round(float(np.sum(closed)), 1) if closed else 0,
+        "pct": round(float(np.sum(closed_pct)), 1) if closed_pct else 0,
+    }
+    ma_series = [{"time": ts[i], "value": round(float(fast_ma[i]), 2)} for i in range(len(ts))]
+    return {"sym": sym, "tf": tf, "strat": "Sandeep Clean Pro v3", "exit": exit_mode, "cost_pct": round(cost * 100, 3),
+            "trades": out[-25:], "tstop": ma_series, "summary": summ}
+
+
 def sp_bot_trades(sym, tf="5m", atr_mult=1.65, atr_period=10.0, target_mult=1.9, exit_mode=None):
     """Run SP BOT (Heikin-Ashi + ATR Trailing Stop) on the chart's exact candles."""
     from market_lab.sm import feed as SM_FEED

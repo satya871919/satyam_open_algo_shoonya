@@ -18,11 +18,9 @@ vi.mock('./pinescriptFiles', () => ({
   compileSource: (...args: unknown[]) => compileSource(...args),
 }))
 
-const backtest = vi.fn()
-const settingsFor = vi.fn((contract: unknown) => ({ contract, inputs: {} }))
-vi.mock('openalgo-script', () => ({
-  backtest: (...args: unknown[]) => backtest(...args),
-  settingsFor: (contract: unknown) => settingsFor(contract),
+const executePineProgram = vi.fn()
+vi.mock('../pinescript', () => ({
+  executePineProgram: (...args: unknown[]) => executePineProgram(...args),
 }))
 
 const runOnWorker = vi.fn()
@@ -111,21 +109,21 @@ describe('choosing the thread', () => {
     expect(out.ok).toBe(true)
     expect(out.summary?.netProfit).toBe(123)
     expect(runOnWorker).toHaveBeenCalledTimes(1)
-    expect(backtest).not.toHaveBeenCalled()
+    expect(executePineProgram).not.toHaveBeenCalled()
   })
 
   it('runs on the page where the environment has no worker', async () => {
     // A browser without them, or a test environment. The answer is the same and
     // only the page is slower, so a backtest must still happen.
     workersAvailable.mockReturnValue(false)
-    backtest.mockReturnValue({ ok: true, record: { report: aReport(7) } })
+    executePineProgram.mockReturnValue({ strategySummary: { netProfit: 7 }, trades: [], equity: [], markers: [] })
 
     const out = await runBacktest(aRequest())
 
     expect(out.ok).toBe(true)
     expect(out.summary?.netProfit).toBe(7)
     expect(runOnWorker).not.toHaveBeenCalled()
-    expect(backtest).toHaveBeenCalledTimes(1)
+    expect(executePineProgram).toHaveBeenCalledTimes(1)
   })
 
   it('falls back to the page when the worker will not start', async () => {
@@ -134,13 +132,13 @@ describe('choosing the thread', () => {
     // failed backtest would mean the panel stopped working over how the run was
     // scheduled, which is not a thing they can act on.
     runOnWorker.mockRejectedValue(new Error('refused by policy'))
-    backtest.mockReturnValue({ ok: true, record: { report: aReport(5) } })
+    executePineProgram.mockReturnValue({ strategySummary: { netProfit: 5 }, trades: [], equity: [], markers: [] })
 
     const out = await runBacktest(aRequest())
 
     expect(out.ok).toBe(true)
     expect(out.summary?.netProfit).toBe(5)
-    expect(backtest).toHaveBeenCalledTimes(1)
+    expect(executePineProgram).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -160,20 +158,19 @@ describe('a refusal is an answer, not a failure to start', () => {
 
     expect(out.ok).toBe(false)
     expect(out.problem).toContain('OS6023')
-    expect(backtest).not.toHaveBeenCalled()
+    expect(executePineProgram).not.toHaveBeenCalled()
   })
 
   it('reports a refusal from the page path the same way', async () => {
     workersAvailable.mockReturnValue(false)
-    backtest.mockReturnValue({
-      ok: false,
-      diagnostic: { code: 'OS6023', message: 'two cost models at once' },
+    executePineProgram.mockImplementation(() => {
+      throw new Error('two cost models at once')
     })
 
     const out = await runBacktest(aRequest())
 
     expect(out.ok).toBe(false)
-    expect(out.problem).toContain('OS6023')
+    expect(out.problem).toContain('two cost models at once')
   })
 })
 
@@ -191,7 +188,7 @@ describe('a run nobody is waiting for', () => {
     const out = await runBacktest(aRequest({ signal: controller.signal }))
 
     expect(out.ok).toBe(false)
-    expect(backtest).not.toHaveBeenCalled()
+    expect(executePineProgram).not.toHaveBeenCalled()
   })
 })
 
@@ -272,10 +269,10 @@ describe('both threads state the same instrument', () => {
     const sent = runOnWorker.mock.calls[0][0] as { instrument: unknown }
 
     workersAvailable.mockReturnValue(false)
-    backtest.mockReturnValue({ ok: true, record: { report: aReport(), diagnostics: [] } })
+    executePineProgram.mockReturnValue({ strategySummary: { netProfit: 0 }, trades: [], equity: [], markers: [] })
     await runBacktest(aRequest({ interval: '5m' }))
 
-    expect(backtest.mock.calls[0][3]).toEqual({ instrument: sent.instrument })
+    expect(executePineProgram.mock.calls[0][3]).toEqual(sent.instrument)
     expect(sent.instrument).toEqual(
       expect.objectContaining({ interval: '5m', timezone: 'Asia/Kolkata' })
     )
@@ -284,12 +281,12 @@ describe('both threads state the same instrument', () => {
   it('falls back to the page with the same facts when the worker will not start', async () => {
     factsFor.mockResolvedValue(FACTS)
     runOnWorker.mockRejectedValue(new Error('refused by policy'))
-    backtest.mockReturnValue({ ok: true, record: { report: aReport(), diagnostics: [] } })
+    executePineProgram.mockReturnValue({ strategySummary: { netProfit: 0 }, trades: [], equity: [], markers: [] })
 
     await runBacktest(aRequest({ interval: '5m' }))
 
     const sent = runOnWorker.mock.calls[0][0] as { instrument: unknown }
     expect(sent.instrument).toEqual(expect.objectContaining({ interval: '5m', hasVolume: true }))
-    expect(backtest.mock.calls[0][3]).toEqual({ instrument: sent.instrument })
+    expect(executePineProgram.mock.calls[0][3]).toEqual(sent.instrument)
   })
 })

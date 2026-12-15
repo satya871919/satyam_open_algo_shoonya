@@ -36,7 +36,7 @@
  * caller running live that has reason to prefer it.
  */
 
-import type { Instrument } from 'openalgo-script'
+import type { Instrument, InstrumentType } from '../pinescript'
 
 /** The engine's record, less the two facts the chart supplies itself. */
 export type InstrumentFacts = Omit<Instrument, 'symbol' | 'interval'>
@@ -164,7 +164,7 @@ function parseEntry(body: unknown): Entry | undefined {
   const lot = positive(raw.lotSize)
   if (lot !== undefined) facts.lotSize = lot
   if (typeof raw.instrumentType === 'string' && INSTRUMENT_TYPES.has(raw.instrumentType)) {
-    facts.instrumentType = raw.instrumentType
+    facts.instrumentType = raw.instrumentType as InstrumentType
   }
   if (typeof raw.hasOpenInterest === 'boolean') facts.hasOpenInterest = raw.hasOpenInterest
   // A session is wall clock, so one with no zone to read it in is refused at

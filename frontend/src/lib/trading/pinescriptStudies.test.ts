@@ -12,17 +12,25 @@
  * Each test names the wrong implementation it catches.
  */
 
-import type { IndicatorAttachContext } from 'openalgo-charts'
 import type {
-  ChartAdapterOptions,
-  ChartAlertContext,
-  ChartBar,
-  ChartDescriptor,
-  ChartStore,
-  ChartValues,
-} from 'openalgo-script/adapters/charts'
+  Bar as ChartBar,
+  IndicatorAlertContext as ChartAlertContext,
+  IndicatorAttachContext,
+  IndicatorDescriptor as ChartDescriptor,
+  IndicatorStore as ChartStore,
+  IndicatorValues as ChartValues,
+} from 'openalgo-charts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearInstrumentFacts, factsFor, type InstrumentFacts } from './instrumentFacts'
+
+type ChartAdapterOptions = {
+  id?: string
+  category?: string
+  simulateOrders?: boolean
+  resolveTime?: (text: string, zone?: string) => number
+  chartVersion?: string
+  instrument?: InstrumentFacts
+}
 
 const registerIndicator = vi.fn()
 vi.mock('openalgo-charts', async (importOriginal) => ({
@@ -36,25 +44,31 @@ const descriptorFor = vi.fn((_program: unknown, options?: ChartAdapterOptions) =
   id: options?.id ?? 'probe',
   plots: [],
 }))
-vi.mock('openalgo-script/adapters/charts', () => ({ descriptorFor }))
 
 /** The options the adapter was handed on its first call. */
 const firstOptions = (): ChartAdapterOptions => descriptorFor.mock.calls[0]?.[1] ?? {}
 
-/** A compiled program carrying whatever capability tags a test needs. */
+/** A compiled program carrying whatever kind a test needs. */
 let requires: string[] = ['core.1']
-vi.mock('openalgo-script', () => ({
-  sourceFile: () => ({}),
-  lex: () => [],
-  parseTokens: () => ({}),
-  check: () => ({}),
-  emit: () => ({ program: { requires } }),
-  DiagnosticBag: class {
-    ordered() {
-      return []
-    }
-  },
-  renderDiagnostics: () => '',
+vi.mock('../pinescript', () => ({
+  compilePineScript: () => ({
+    ok: true,
+    kind: requires.includes('orders') ? 'strategy' : 'study',
+    diagnostics: [],
+    program: {
+      version: 1,
+      pineVersion: 6,
+      kind: requires.includes('orders') ? 'strategy' : 'study',
+      title: 'Probe',
+      shorttitle: 'Probe',
+      overlay: true,
+      inputs: [],
+      statements: [],
+      sourceHash: '00000000',
+    },
+  }),
+  createPineChartDescriptor: (program: unknown, options?: ChartAdapterOptions) =>
+    descriptorFor(program, options),
 }))
 
 const {

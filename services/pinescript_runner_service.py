@@ -647,7 +647,7 @@ def start_run(
     if not is_deployment_id(name) and not is_script_name(name):
         return False, (
             f"{name!r} is not a script name. A name is letters, digits, dot, dash or "
-            "underscore, and ends in .oscript"
+            "underscore, and ends in .pine"
         )
 
     saved = read_run_config(name) or {}
@@ -1145,10 +1145,10 @@ def _as_run_id(given: str) -> str:
     deployments happened to be looked at first would stop a position on an
     instrument the caller never named.
     """
-    if not given.endswith(".oscript") and given.startswith(f"{ID_PREFIX}_"):
+    if not given.endswith((".pine", ".oscript")) and given.startswith(f"{ID_PREFIX}_"):
         return given
 
-    script = given if given.endswith(".oscript") else f"{given}.oscript"
+    script = given if given.endswith((".pine", ".oscript")) else f"{given}.pine"
 
     with PROCESS_LOCK:
         running = [run_id for run_id, held in RUNNING_RUNS.items() if held.get("script") == script]

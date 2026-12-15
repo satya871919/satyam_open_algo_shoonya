@@ -12,7 +12,7 @@
  * below is the first kind, so nothing is lost in the crossing.
  */
 
-import type { InstrumentFacts } from 'openalgo-script'
+import type { InstrumentFacts } from './instrumentFacts'
 
 /**
  * What the engine is told about the instrument beside the contract.
