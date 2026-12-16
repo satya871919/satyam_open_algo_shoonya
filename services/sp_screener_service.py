@@ -1319,12 +1319,13 @@ def scan_universe(
     fast_len: int = 10,
     slow_len: int = 20,
     frequency: str = "Balanced",
+    ai_confluence: bool = False,
 ) -> dict[str, Any]:
     """Scan only the active universe using cached history + optional live multiquotes."""
     global _ACTIVE_TARGET
     _ACTIVE_TARGET = (universe, tf)
 
-    cache_key = (universe, tf, atr_mult, atr_period, target_mult, strategy, fast_len, slow_len, frequency)
+    cache_key = (universe, tf, atr_mult, atr_period, target_mult, strategy, fast_len, slow_len, frequency, ai_confluence)
     if not force and cache_key in _CACHE:
         ts, cached = _CACHE[cache_key]
         if time.time() - ts < 2:
@@ -1413,6 +1414,43 @@ def scan_universe(
         return (2, r["gap_pct"])
 
     results.sort(key=_rank)
+    if ai_confluence and results:
+        try:
+            from services.ai_engines.kronos_forecast_service import forecast_next_candle
+            from services.ai_engines.ultron_analysis_service import analyze_symbol
+
+            def _eval_ai(item: dict[str, Any]) -> None:
+                sig = str(item.get("trend") or item.get("signal") or "").upper()
+                want = "BULLISH" if "BUY" in sig else ("BEARISH" if "SELL" in sig else "")
+                k_res = forecast_next_candle(
+                    symbol=item["symbol"],
+                    exchange=item["exchange"],
+                    interval=tf,
+                    lookback_days=10,
+                )
+                u_res = analyze_symbol(
+                    symbol=item["symbol"],
+                    exchange=item["exchange"],
+                    interval=tf,
+                    lookback_days=15,
+                    include_news=False,
+                )
+                k_dir = k_res.get("direction", "NEUTRAL")
+                u_trend = u_res.get("trend", "SIDEWAYS")
+                item["kronos_direction"] = k_dir
+                item["ultron_trend"] = u_trend
+                item["ultron_score"] = u_res.get("score")
+                item["ai_confluence"] = bool(want and u_trend == want and k_dir in (want, "NEUTRAL"))
+
+            futs = [_SCAN_POOL.submit(_eval_ai, it) for it in results[:12]]
+            for f in as_completed(futs):
+                try:
+                    f.result()
+                except Exception:
+                    pass
+        except Exception as exc:
+            logger.debug("AI confluence enrichment skipped: %s", exc)
+
     _sync_option_holds(universe, results)
 
     if _ALERTS_ENABLED:

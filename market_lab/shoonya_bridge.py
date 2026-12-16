@@ -74,51 +74,42 @@ def get_session_credentials() -> tuple[str | None, str | None, str | None]:
 
 
 def status() -> dict[str, Any]:
-    """Return current broker connection status for Market Lab."""
-    auth_token, _, broker = get_session_credentials()
+    """Return current dual-broker connection status for Market Lab."""
+    from services.hybrid_data_router import get_dual_broker_status
+
+    dual = get_dual_broker_status()
+    shoonya_ok = dual["shoonya"]["logged_in"]
+    fyers_ok = dual["fyers"]["connected"]
+    if shoonya_ok and fyers_ok:
+        src = "FYERS DATA + SHOONYA LIVE"
+    elif shoonya_ok:
+        src = "SHOONYA API"
+    elif fyers_ok:
+        src = "FYERS DATA (BACKUP)"
+    else:
+        src = "Public Feed (NSE/Yahoo)"
     return {
-        "connected": bool(auth_token and broker),
-        "broker": broker or None,
-        "source": f"{broker.upper()} API" if (auth_token and broker) else "Public Feed (NSE/Yahoo)",
+        "connected": bool(shoonya_ok or fyers_ok),
+        "broker": "shoonya" if shoonya_ok else ("fyers" if fyers_ok else None),
+        "source": src,
+        "fyers_data": dual["fyers_data"],
+        "shoonya_live": dual["shoonya_live"],
     }
 
 
 def fetch_quote(sym: str) -> dict[str, Any] | None:
-    """Fetch a single live quote via OpenAlgo/Shoonya API, or None if unavailable."""
-    auth_token, feed_token, broker = get_session_credentials()
-    if not auth_token or not broker:
-        return None
-
+    """Fetch a single live quote via Shoonya primary or Fyers backup."""
     oa_sym, oa_exch = symbol_to_openalgo(sym)
     try:
-        from services.quotes_service import get_quotes_with_auth
+        from services.hybrid_data_router import get_hybrid_quote
 
-        ok, payload, _ = get_quotes_with_auth(
-            auth_token, feed_token, broker, oa_sym, oa_exch
-        )
-        if not ok or payload.get("status") != "success":
-            return None
-        d = payload.get("data") or {}
-        ltp = float(d.get("ltp") or 0)
-        prev = float(d.get("prev_close") or 0)
-        if ltp <= 0:
-            return None
-        pct = round((ltp / prev - 1) * 100, 2) if prev > 0 else None
-        return {
-            "sym": sym.upper(),
-            "exchange": oa_exch,
-            "ltp": round(ltp, 2),
-            "prev": round(prev, 2) if prev else None,
-            "open": d.get("open"),
-            "high": d.get("high"),
-            "low": d.get("low"),
-            "volume": d.get("volume") or 0,
-            "pct": pct,
-            "live": True,
-            "source": broker,
-        }
+        q = get_hybrid_quote(oa_sym, oa_exch)
+        if q:
+            q["sym"] = sym.upper()
+            return q
+        return None
     except Exception as exc:
-        logger.debug("Shoonya quote error for %s: %s", sym, exc)
+        logger.debug("Hybrid quote error for %s: %s", sym, exc)
         return None
 
 
@@ -157,9 +148,11 @@ def fetch_multiquotes(syms: list[str]) -> dict[str, dict[str, Any]]:
                 if ltp <= 0:
                     continue
                 orig_sym = reverse_map.get(
-                    (item.get("symbol", ""), item.get("exchange", "")),
-                    item.get("symbol", ""),
+                    (str(item.get("symbol") or ""), str(item.get("exchange") or "")),
+                    str(item.get("symbol") or ""),
                 )
+                if not orig_sym:
+                    continue
                 pct = round((ltp / prev - 1) * 100, 2) if prev > 0 else None
                 out[orig_sym] = {
                     "ltp": round(ltp, 2),
@@ -178,48 +171,19 @@ def fetch_multiquotes(syms: list[str]) -> dict[str, dict[str, Any]]:
 
 
 def fetch_history(sym: str, tf: str = "5m", lookback_days: int | None = None) -> pd.DataFrame | None:
-    """Fetch OHLCV DataFrame (UTC DatetimeIndex) via OpenAlgo/Shoonya API."""
-    auth_token, feed_token, broker = get_session_credentials()
-    if not auth_token or not broker:
-        return None
-
+    """Fetch OHLCV DataFrame (UTC DatetimeIndex) via Fyers primary + Shoonya fallback."""
     oa_sym, oa_exch = symbol_to_openalgo(sym)
     interval, default_days = _TF_MAP.get(tf, ("5m", 30))
     days = lookback_days if lookback_days is not None else default_days
-    now_utc = datetime.now(UTC)
-    end_date = now_utc.strftime("%Y-%m-%d")
-    start_date = (now_utc - timedelta(days=days)).strftime("%Y-%m-%d")
-
     try:
-        from services.history_service import get_history_with_auth
+        from services.hybrid_data_router import get_hybrid_history_df
 
-        ok, payload, _ = get_history_with_auth(
-            auth_token,
-            feed_token,
-            broker,
-            oa_sym,
-            oa_exch,
-            interval,
-            start_date,
-            end_date,
+        return get_hybrid_history_df(
+            symbol=oa_sym,
+            exchange=oa_exch,
+            interval=interval,
+            lookback_days=days,
         )
-        if not ok or payload.get("status") != "success":
-            return None
-        rows = payload.get("data") or []
-        if not rows:
-            return None
-        df = pd.DataFrame(rows)
-        if "timestamp" not in df.columns or "close" not in df.columns:
-            return None
-        df["timestamp"] = pd.to_datetime(df["timestamp"], unit="s", utc=True)
-        df = df.set_index("timestamp").sort_index()
-        for col in ("open", "high", "low", "close", "volume"):
-            if col not in df.columns:
-                df[col] = 0.0
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-        df = df.dropna(subset=["open", "high", "low", "close"])
-        df["volume"] = df["volume"].fillna(0)
-        return df[["open", "high", "low", "close", "volume"]]
     except Exception as exc:
-        logger.debug("Shoonya history error for %s (%s): %s", sym, tf, exc)
+        logger.debug("Hybrid history error for %s (%s): %s", sym, tf, exc)
         return None

@@ -13,6 +13,7 @@ import type { WorkspaceDocument, WorkspacePayload } from 'openalgo-charts/worksp
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { AccountControls } from '@/components/layout/AccountControls'
+import { ChartAIOverlay } from '@/components/chart/ChartAIOverlay'
 
 // Lazy, because the panel pulls the markdown renderer and the syntax
 // highlighter's grammars and themes behind it. Statically imported, every
@@ -20,6 +21,9 @@ import { AccountControls } from '@/components/layout/AccountControls'
 // visualization packages inside it are already lazy for the same reason.
 const AgentPanel = lazy(() =>
   import('@/components/trading/AgentPanel').then((m) => ({ default: m.AgentPanel }))
+)
+const UltronPanel = lazy(() =>
+  import('@/components/trading/UltronPanel').then((m) => ({ default: m.UltronPanel }))
 )
 
 // The other side panels are lazy for the same reason: each is shown only once
@@ -1577,6 +1581,7 @@ function TradingWorkspace({ account }: { account: string | null }) {
           />
           <ToolbarDivider />
           <div className="flex shrink-0 items-center gap-0.5 pr-2">
+            <ChartAIOverlay readChartContext={readChartContext} />
             <AccountControls variant="toolbar" />
           </div>
         </div>
@@ -1835,6 +1840,14 @@ function TradingWorkspace({ account }: { account: string | null }) {
                       apiKey={apiKey}
                       onPick={sendToFocusedPane}
                       activeSymbol={paneSymbols[focusedPane] ?? null}
+                    />
+                  </Suspense>
+                )}
+                {panel === 'ultron' && (
+                  <Suspense fallback={null}>
+                    <UltronPanel
+                      getChartContext={readChartContext}
+                      onChartCommand={applyChartCommands}
                     />
                   </Suspense>
                 )}

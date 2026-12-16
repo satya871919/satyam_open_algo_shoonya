@@ -30,6 +30,7 @@ def api_sp_scan():
     fast_len = request.args.get("fast_len", default=10, type=int)
     slow_len = request.args.get("slow_len", default=20, type=int)
     frequency = request.args.get("frequency", "Balanced")
+    ai_confluence = request.args.get("ai_confluence", "0") == "1"
     try:
         return jsonify(
             scan_universe(
@@ -44,6 +45,7 @@ def api_sp_scan():
                 fast_len=fast_len,
                 slow_len=slow_len,
                 frequency=frequency,
+                ai_confluence=ai_confluence,
             )
         )
     except Exception as exc:

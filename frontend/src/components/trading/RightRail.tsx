@@ -8,7 +8,7 @@
  * closes it.
  */
 
-import { Bot, FileCode2, FlaskConical, type LucideIcon, Shapes, Table2 } from 'lucide-react'
+import { Bot, Cpu, FileCode2, FlaskConical, type LucideIcon, Shapes, Table2 } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { ChromeIcon, lineStroke24 } from '@/lib/trading/glyphs'
 import { cn } from '@/lib/utils'
@@ -87,6 +87,12 @@ const PANELS = [
     label: 'Strategies',
     icon: 'trading',
     hint: 'Strategies running on the server, Live or Sandbox',
+  },
+  {
+    id: 'ultron',
+    label: 'Ultron AI',
+    icon: Cpu,
+    hint: 'MWS-Ultron + Kronos + News & Voice/Text Commands',
   },
   {
     id: 'agent',

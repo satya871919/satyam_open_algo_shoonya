@@ -195,35 +195,58 @@ def _read(df, daily=None):
                    for e in r["chart"]["events"] if e["time"] >= int(df.index[0].timestamp())]}
 
 
-def _shoonya_boost(stocks):
-    """Overlay real-time Shoonya multiquotes onto top active F&O stocks when connected."""
-    if not stocks:
-        return
+def _broker_boost(stocks, idx=None):
+    """Overlay real-time Shoonya + Fyers quotes onto indices and active F&O stocks (removes Yahoo 15m delay)."""
     try:
-        from market_lab import shoonya_bridge as SB
+        from services.hybrid_data_router import get_hybrid_multiquotes
 
-        auth_token, _, broker = SB.get_session_credentials()
-        if not auth_token or not broker:
+        items: list[tuple[str, str]] = []
+        if idx:
+            if "NIFTY" in idx:
+                items.append(("NIFTY", "NSE_INDEX"))
+            if "BANKNIFTY" in idx:
+                items.append(("BANKNIFTY", "NSE_INDEX"))
+            if "SENSEX" in idx:
+                items.append(("SENSEX", "BSE_INDEX"))
+
+        if stocks:
+            top_syms = [
+                r["sym"]
+                for r in sorted(stocks.values(), key=lambda x: -(x.get("value_cr") or 0))[:150]
+            ]
+            items.extend((s, "NSE") for s in top_syms)
+
+        if not items:
             return
-        top_syms = [
-            r["sym"]
-            for r in sorted(stocks.values(), key=lambda x: -(x.get("value_cr") or 0))[:120]
-        ]
-        quotes = SB.fetch_multiquotes(top_syms)
-        for sym, q in quotes.items():
-            row = stocks.get(sym)
-            if not row or not q.get("ltp"):
-                continue
-            ltp = float(q["ltp"])
-            row["ltp"] = round(ltp, 2)
-            if q.get("pct") is not None:
-                row["pct"] = q["pct"]
-            opn = q.get("open")
-            if opn and float(opn) > 0:
-                fo = (ltp / float(opn) - 1) * 100
-                row["from_open"] = round(fo, 2)
-                dly = STATE["daily"].get(sym)
-                row["disp"] = round(fo / ((dly or {}).get("range") or 2.0), 2)
+
+        quotes = get_hybrid_multiquotes(items)
+        if idx:
+            for k, exch in (("NIFTY", "NSE_INDEX"), ("BANKNIFTY", "NSE_INDEX"), ("SENSEX", "BSE_INDEX")):
+                q = quotes.get((k, exch))
+                row = idx.get(k)
+                if row and q and q.get("ltp"):
+                    row["ltp"] = round(float(q["ltp"]), 2)
+                    if q.get("pct") is not None:
+                        row["pct"] = q["pct"]
+                    row["delay"] = 0
+
+        if stocks:
+            for (sym, exch), q in quotes.items():
+                if exch != "NSE":
+                    continue
+                row = stocks.get(sym)
+                if not row or not q.get("ltp"):
+                    continue
+                ltp = float(q["ltp"])
+                row["ltp"] = round(ltp, 2)
+                if q.get("pct") is not None:
+                    row["pct"] = q["pct"]
+                opn = q.get("open")
+                if opn and float(opn) > 0:
+                    fo = (ltp / float(opn) - 1) * 100
+                    row["from_open"] = round(fo, 2)
+                    dly = STATE["daily"].get(sym)
+                    row["disp"] = round(fo / ((dly or {}).get("range") or 2.0), 2)
     except Exception:
         pass
 
@@ -270,7 +293,6 @@ def cycle(stocks_too, structure):
             r["rank"], r["side"] = i + 1, "bull"
         for i, r in enumerate(bear):
             r["rank"], r["side"] = i + 1, "bear"
-        _shoonya_boost(stocks)
     else:
         stocks = STATE["stocks"]
     idx = {}
@@ -287,6 +309,7 @@ def cycle(stocks_too, structure):
                   "from_open": round((g["ltp"] / base - 1) * 100, 2), "path": path(cl, base),
                   "bars": [[round(float(x), 2) for x in r] for r in b[["open", "high", "low", "close"]].values] if b is not None else [],
                   "read": rd, "expiry": next_expiry(k), "delay": int(time.time() - g["time"]) if g.get("time") else None}
+    _broker_boost(stocks if stocks_too else None, idx)
     with LOCK:
         STATE.update(stocks=stocks, indices=idx, time=datetime.now(UTC).isoformat(timespec="seconds"))
 

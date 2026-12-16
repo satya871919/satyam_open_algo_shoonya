@@ -1,5 +1,5 @@
 import { BarChart3, BookOpen, LogOut, Moon, Sun, Zap } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { authApi } from '@/api/auth'
 import { LogoutConfirmDialog } from '@/components/auth/LogoutConfirmDialog'
@@ -37,6 +37,35 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
   const [showLogoutDialog, setShowLogoutDialog] = useState(false)
   const { mode, appMode, toggleMode, toggleAppMode, isTogglingMode } = useThemeStore()
   const { user, logout } = useAuthStore()
+  const [dualStatus, setDualStatus] = useState<{
+    fyers_data: string
+    shoonya_live: string
+  } | null>(null)
+
+  useEffect(() => {
+    let active = true
+    const fetchStatus = async () => {
+      try {
+        const res = await fetch('/api/v1/health', { credentials: 'include' })
+        if (!res.ok) return
+        const data = await res.json()
+        if (active && data) {
+          setDualStatus({
+            fyers_data: data.fyers_data || 'Disconnected',
+            shoonya_live: data.shoonya_live || 'Pending',
+          })
+        }
+      } catch {
+        // Ignore transient polling failures
+      }
+    }
+    fetchStatus()
+    const id = window.setInterval(fetchStatus, 30000)
+    return () => {
+      active = false
+      window.clearInterval(id)
+    }
+  }, [])
   const toolbar = variant === 'toolbar'
 
   // Profile menu filtered by broker capabilities (shared hook, issue #1480)
@@ -82,6 +111,36 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
 
   return (
     <>
+      {/* Dual-broker live & data status badges */}
+      {dualStatus && (
+        <div className="hidden xl:flex flex-col items-end justify-center gap-0.5 leading-none">
+          <Badge
+            variant="outline"
+            className={cn(
+              'h-3.5 px-1.5 py-0 text-[9px] leading-none font-medium',
+              dualStatus.fyers_data === 'Connected'
+                ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                : 'border-amber-500/40 text-amber-600 dark:text-amber-400'
+            )}
+            title="Fyers v3 Historical & Backup Data Feed"
+          >
+            Fyers: {dualStatus.fyers_data}
+          </Badge>
+          <Badge
+            variant="outline"
+            className={cn(
+              'h-3.5 px-1.5 py-0 text-[9px] leading-none font-medium',
+              dualStatus.shoonya_live === 'Logged In'
+                ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                : 'border-muted-foreground/30 text-muted-foreground'
+            )}
+            title="Shoonya Live Execution & WebSocket Session"
+          >
+            Shoonya: {dualStatus.shoonya_live}
+          </Badge>
+        </div>
+      )}
+
       {/* Broker badge: hidden below lg to keep the bar within narrow
           (portrait/small-laptop) widths */}
       {user?.broker && (

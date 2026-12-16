@@ -401,10 +401,10 @@ def get_history(
 
         Unsupported source values return a 400 error before either provider is called.
     """
-    if not isinstance(source, str) or source not in {"api", "db"}:
+    if not isinstance(source, str) or source not in {"api", "db", "hybrid"}:
         return (
             False,
-            {"status": "error", "message": "Source must be either 'api' or 'db'."},
+            {"status": "error", "message": "Source must be 'api', 'db', or 'hybrid'."},
             400,
         )
 
@@ -418,7 +418,21 @@ def get_history(
             end_date=end_date,
         )
 
-    # Source: 'api' (default) - Fetch from broker API
+    if source == "hybrid":
+        from services.hybrid_data_router import get_hybrid_history
+
+        return get_hybrid_history(
+            symbol=symbol,
+            exchange=exchange,
+            interval=interval,
+            start_date=start_date,
+            end_date=end_date,
+            auth_token=auth_token,
+            feed_token=feed_token,
+            broker=broker,
+        )
+
+    # Source: 'api' (default) - Fetch from broker API (with Fyers primary if connected)
     # Enforce 3 requests/second rate limit for broker history calls
     try:
         if background:
@@ -435,14 +449,32 @@ def get_history(
         )
         if AUTH_TOKEN is None:
             return False, {"status": "error", "message": "Invalid openalgo apikey"}, 403
-        return get_history_with_auth(
-            AUTH_TOKEN, FEED_TOKEN, broker_name, symbol, exchange, interval, start_date, end_date
+        from services.hybrid_data_router import get_hybrid_history
+
+        return get_hybrid_history(
+            symbol=symbol,
+            exchange=exchange,
+            interval=interval,
+            start_date=start_date,
+            end_date=end_date,
+            auth_token=AUTH_TOKEN,
+            feed_token=FEED_TOKEN,
+            broker=broker_name,
         )
 
     # Case 2: Direct internal call with auth_token and broker
     elif auth_token and broker:
-        return get_history_with_auth(
-            auth_token, feed_token, broker, symbol, exchange, interval, start_date, end_date
+        from services.hybrid_data_router import get_hybrid_history
+
+        return get_hybrid_history(
+            symbol=symbol,
+            exchange=exchange,
+            interval=interval,
+            start_date=start_date,
+            end_date=end_date,
+            auth_token=auth_token,
+            feed_token=feed_token,
+            broker=broker,
         )
 
     # Case 3: Invalid parameters

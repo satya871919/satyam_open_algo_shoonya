@@ -376,6 +376,10 @@ def create_app():
         init_health_monitoring(app)
         start_broker_keepalive()
 
+        from broker.fyers_auto_login import start_fyers_autologin_async
+
+        start_fyers_autologin_async()
+
         from services.order_update_service import start_order_update_adapters_on_boot
 
         start_order_update_adapters_on_boot(db_ready=db_ready_event)

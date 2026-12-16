@@ -417,6 +417,17 @@ TOOLKITS: list[ToolkitSpec] = [
         ),
     ),
     ToolkitSpec(
+        key="ai_engines",
+        module="services.agent.tools.ai_engines",
+        attr="AIEnginesToolkit",
+        surfaces=ALL_SURFACES,
+        order=28,
+        description=(
+            "Kronos next-candle forecast, MWS-Ultron + SMC + News confluence analysis, "
+            "and sandbox-only AI paper order execution."
+        ),
+    ),
+    ToolkitSpec(
         key="account",
         module="services.agent.tools.account",
         attr="AccountToolkit",
