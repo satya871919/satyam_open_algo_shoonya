@@ -177,20 +177,30 @@ def get_oi_data(
         pcr_oi = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi > 0 else 0
         pcr_volume = round(total_pe_volume / total_ce_volume, 2) if total_ce_volume > 0 else 0
 
-        # Build OI chain for chart
+        # Build OI chain for chart (including daily OI change)
         oi_chain = []
+        total_ce_oi_change = 0
+        total_pe_oi_change = 0
         for item in full_chain:
             ce_oi = 0
             pe_oi = 0
+            ce_oi_chg = 0
+            pe_oi_chg = 0
             if item.get("ce"):
                 ce_oi = item["ce"].get("oi", 0) or 0
+                ce_oi_chg = item["ce"].get("oi_change", 0) or 0
             if item.get("pe"):
                 pe_oi = item["pe"].get("oi", 0) or 0
+                pe_oi_chg = item["pe"].get("oi_change", 0) or 0
+            total_ce_oi_change += ce_oi_chg
+            total_pe_oi_change += pe_oi_chg
             oi_chain.append(
                 {
                     "strike": item["strike"],
                     "ce_oi": ce_oi,
                     "pe_oi": pe_oi,
+                    "ce_oi_change": ce_oi_chg,
+                    "pe_oi_change": pe_oi_chg,
                 }
             )
 
@@ -215,6 +225,8 @@ def get_oi_data(
                 "pcr_volume": pcr_volume,
                 "total_ce_oi": total_ce_oi,
                 "total_pe_oi": total_pe_oi,
+                "total_ce_oi_change": total_ce_oi_change,
+                "total_pe_oi_change": total_pe_oi_change,
                 "atm_strike": atm_strike,
                 "expiry_date": expiry_date,
                 "chain": oi_chain,

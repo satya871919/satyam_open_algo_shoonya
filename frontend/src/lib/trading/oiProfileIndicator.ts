@@ -28,7 +28,7 @@ const DEFAULT_SETTINGS: OIProfileSettings = {
   expiry: '',
   strikes: 8,
   width: 96,
-  refreshSec: 30,
+  refreshSec: 5,
   callColor: '#ef5350',
   putColor: '#26a69a',
   opacity: 72,
@@ -72,7 +72,7 @@ export const OPEN_INTEREST_DESCRIPTOR: IndicatorDescriptor = {
       default: DEFAULT_SETTINGS.refreshSec,
       min: 0,
       max: 300,
-      step: 5,
+      step: 1,
     },
     {
       key: 'callColor',
@@ -123,11 +123,22 @@ interface StrikeBarGeometry {
   strike: number
   ceOi: number
   peOi: number
+  ceChg: number
+  peChg: number
   y: number
   topY: number
   bottomY: number
   hitLeftX: number
   rightX: number
+}
+
+function formatSignedOI(v: number): string {
+  const sign = v > 0 ? '+' : v < 0 ? '-' : ''
+  const abs = Math.abs(v)
+  if (abs >= 1e7) return `${sign}${(abs / 1e7).toFixed(2)}Cr`
+  if (abs >= 1e5) return `${sign}${(abs / 1e5).toFixed(2)}L`
+  if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)}K`
+  return `${sign}${Math.round(abs)}`
 }
 
 export interface OptionTarget {
@@ -268,6 +279,7 @@ function parseSettings(raw: Record<string, unknown> | undefined): OIProfileSetti
 class OIProfilePrimitive implements IPrimitive {
   private host: PrimitiveHost | null = null
   private chain: OptionStrike[] = []
+  private oiChanges: Map<number, { ce: number; pe: number }> = new Map()
   private settings: OIProfileSettings = { ...DEFAULT_SETTINGS }
   private hoveredStrike: number | null = null
   private geometries: StrikeBarGeometry[] = []
@@ -289,9 +301,14 @@ class OIProfilePrimitive implements IPrimitive {
     return null
   }
 
-  setData(chain: OptionStrike[], settings: OIProfileSettings): void {
+  setData(
+    chain: OptionStrike[],
+    settings: OIProfileSettings,
+    oiChanges?: Map<number, { ce: number; pe: number }>
+  ): void {
     this.chain = chain
     this.settings = settings
+    this.oiChanges = oiChanges ?? new Map()
     this.host?.requestUpdate()
   }
 
@@ -389,11 +406,31 @@ class OIProfilePrimitive implements IPrimitive {
         ctx.fillRect(rightX - peW, y + 0.5, peW, halfBar)
       }
 
+      const chg = this.oiChanges.get(item.strike)
+      const ceChg = chg?.ce ?? ((item.ce as { oi_change?: number } | null)?.oi_change ?? 0)
+      const peChg = chg?.pe ?? ((item.pe as { oi_change?: number } | null)?.oi_change ?? 0)
+
+      if (slotH >= 8 && (ceChg !== 0 || peChg !== 0)) {
+        ctx.font = '9px ui-monospace, SFMono-Regular, monospace'
+        ctx.textAlign = 'right'
+        ctx.textBaseline = 'middle'
+        if (ceChg !== 0 && ceW > 0) {
+          ctx.fillStyle = ceChg > 0 ? '#4ade80' : '#f87171'
+          ctx.fillText(formatSignedOI(ceChg), rightX - ceW - 4, y - halfBar * 0.5 - 0.5)
+        }
+        if (peChg !== 0 && peW > 0) {
+          ctx.fillStyle = peChg > 0 ? '#4ade80' : '#f87171'
+          ctx.fillText(formatSignedOI(peChg), rightX - peW - 4, y + halfBar * 0.5 + 0.5)
+        }
+      }
+
       const hitWidth = Math.max(ceW, peW, 24)
       geometries.push({
         strike: item.strike,
         ceOi,
         peOi,
+        ceChg,
+        peChg,
         y,
         topY: y - halfBar - 3,
         bottomY: y + halfBar + 3,
@@ -427,6 +464,7 @@ export class OIProfileController {
   private totalPeOi = 0
   private resolvedUnderlying = ''
   private resolvedExpiry = ''
+  private baselineOi = new Map<string, { ce: number; pe: number }>()
   private lastFetchKey = ''
   private hoveredStrike: number | null = null
   private lastPointer = { x: 0, y: 0 }
@@ -646,9 +684,31 @@ export class OIProfileController {
 
       let totalCe = 0
       let totalPe = 0
+      const hasApiChanges = slicedChain.some(
+        (r) =>
+          ((r.ce as { oi_change?: number } | null)?.oi_change ?? 0) !== 0 ||
+          ((r.pe as { oi_change?: number } | null)?.oi_change ?? 0) !== 0
+      )
+      const changes = new Map<number, { ce: number; pe: number }>()
+      const basePrefix = `${chainRes.underlying || target.underlying}:${chainRes.expiry_date || usedExpiry}`
       for (const row of slicedChain) {
-        totalCe += row.ce?.oi ?? 0
-        totalPe += row.pe?.oi ?? 0
+        const ceOi = row.ce?.oi ?? 0
+        const peOi = row.pe?.oi ?? 0
+        totalCe += ceOi
+        totalPe += peOi
+
+        const k = `${basePrefix}:${row.strike}`
+        const apiCeChg = (row.ce as { oi_change?: number } | null)?.oi_change
+        const apiPeChg = (row.pe as { oi_change?: number } | null)?.oi_change
+        let base = this.baselineOi.get(k)
+        if (!base) {
+          base = { ce: ceOi, pe: peOi }
+          this.baselineOi.set(k, base)
+        }
+        changes.set(row.strike, {
+          ce: hasApiChanges && typeof apiCeChg === 'number' ? apiCeChg : ceOi - base.ce,
+          pe: hasApiChanges && typeof apiPeChg === 'number' ? apiPeChg : peOi - base.pe,
+        })
       }
 
       this.chain = slicedChain
@@ -656,7 +716,7 @@ export class OIProfileController {
       this.totalPeOi = totalPe
       this.resolvedUnderlying = chainRes.underlying || target.underlying
       this.resolvedExpiry = chainRes.expiry_date || usedExpiry
-      this.primitive?.setData(this.chain, this.settings)
+      this.primitive?.setData(this.chain, this.settings, changes)
 
       if (this.hoveredStrike !== null && this.primitive) {
         const plotLeft = this.attachedChart ? this.getPlotLeft(this.attachedChart) : 0
@@ -707,6 +767,9 @@ export class OIProfileController {
         ? `${((hit.peOi / this.totalPeOi) * 100).toFixed(1)}% of Put OI`
         : ''
 
+    const ceChgColor = hit.ceChg > 0 ? '#4ade80' : hit.ceChg < 0 ? '#f87171' : muted
+    const peChgColor = hit.peChg > 0 ? '#4ade80' : hit.peChg < 0 ? '#f87171' : muted
+
     el.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid ${dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'};">
         <span style="font-weight:600;letter-spacing:0.01em;">${this.resolvedUnderlying} ${hit.strike}</span>
@@ -716,12 +779,14 @@ export class OIProfileController {
         <div>
           <div style="font-size:11px;color:${muted};margin-bottom:2px;">Call OI</div>
           <div style="font-weight:600;font-size:13px;">${formatIndianOI(hit.ceOi)}</div>
+          <div style="font-size:10px;color:${ceChgColor};margin-top:2px;">Δ ${formatSignedOI(hit.ceChg)}</div>
           ${cePct ? `<div style="font-size:10px;color:${this.settings.callColor};margin-top:2px;">${cePct}</div>` : ''}
           <div style="height:3px;border-radius:2px;margin-top:4px;background:${this.settings.callColor};"></div>
         </div>
         <div>
           <div style="font-size:11px;color:${muted};margin-bottom:2px;">Put OI</div>
           <div style="font-weight:600;font-size:13px;">${formatIndianOI(hit.peOi)}</div>
+          <div style="font-size:10px;color:${peChgColor};margin-top:2px;">Δ ${formatSignedOI(hit.peChg)}</div>
           ${pePct ? `<div style="font-size:10px;color:${this.settings.putColor};margin-top:2px;">${pePct}</div>` : ''}
           <div style="height:3px;border-radius:2px;margin-top:4px;background:${this.settings.putColor};"></div>
         </div>

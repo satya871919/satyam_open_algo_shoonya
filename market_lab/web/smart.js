@@ -100,14 +100,36 @@ function geometry() {
 
 // ---------- tiles ----------
 const COLS = [[13, 20], [8, 12], [4, 7], [1, 3]];
+var SPR_DATA = null, SPR_TF = "15m", SPR_TAB = "pre";
+function spShortTime(entryTime) {
+  if (!entryTime || entryTime === "-") return "";
+  var m = String(entryTime).match(/(\d{1,2}:\d{2})(?::\d{2})?\s*(AM|PM)?/i);
+  return m ? (m[1] + (m[2] ? m[2].toLowerCase() : "")) : String(entryTime);
+}
+function spBadgeHTML(sym) {
+  const sp = SPR_DATA && SPR_DATA.by_sym ? SPR_DATA.by_sym[sym] : null;
+  if (!sp) return "";
+  const st = sp.status || "";
+  const tm = spShortTime(sp.entry_time);
+  const tStr = tm ? ` · ${tm}` : "";
+  const tip = sp.entry_time && sp.entry_time !== "-" ? ` title="${esc((sp.trend || "") + " @ " + sp.entry_time)}"` : "";
+  if (st === "FRESH BUY") return `<span class="sp-badge fbuy"${tip}>⚡FRESH BUY${tStr}</span>`;
+  if (st === "FRESH SELL") return `<span class="sp-badge fsell"${tip}>⚡FRESH SELL${tStr}</span>`;
+  if (st === "READY -> BUY") return `<span class="sp-badge rbuy"${tip}>⏳READY BUY${tStr}</span>`;
+  if (st === "READY -> SELL") return `<span class="sp-badge rsell"${tip}>⏳READY SELL${tStr}</span>`;
+  if (sp.trend === "BUY") return `<span class="sp-badge abuy"${tip}>SP BUY${tStr}</span>`;
+  if (sp.trend === "SELL") return `<span class="sp-badge asell"${tip}>SP SELL${tStr}</span>`;
+  return "";
+}
 function tileHTML(s, big) {
   if (!s) return `<div class="tile" style="visibility:hidden"></div>`;
   const r = s.read || {}, st = r.struct, side = s.side, sc = setupScore(s);
   const stars = Math.max(1, Math.min(5, Math.ceil(Math.abs(s.disp) / 0.8)));
   const tag = st ? `<span class="tag ${st.dir} ${st.type === "CHoCH" ? "choch" : ""}">${st.type} ${st.dir === "bull" ? "↑" : "↓"}</span>` : "";
+  const spb = spBadgeHTML(s.sym);
   const det = big ? `<div class="det">ST ${st ? `<b class="${st.dir === "bull" ? "up" : "down"}">${st.type} ${st.dir === "bull" ? "↑" : "↓"}</b> ${st.time}` : "–"}${r.ob ? `<br>OB ${Math.abs(r.ob.dist_pct)}% ${r.ob.dist_pct < 0 ? "below" : "above"}` : ""}${r.fvg ? `<br>FVG ${Math.abs(r.fvg.dist_pct)}% ${r.fvg.dist_pct < 0 ? "below" : "above"}` : ""}<br>LIQ ${s.liq && s.liq.length ? `<span style="color:var(--gold)">${s.liq.join(" + ")} swept</span>` : "not swept"}</div>` : "";
   return `<div class="tile ${side} ${big ? "big" : ""}" data-s="${s.sym}" data-k="t:${s.sym}" data-v="${s.ltp}">
-    <canvas></canvas><div class="lab">${big ? `<span class="logo" style="color:${side === "bull" ? "var(--up)" : "var(--down)"}">${esc(s.sym[0])}</span>` : ""}<b style="display:inline">${esc(s.sym)}</b> <span style="font-size:9px;opacity:.75">[${sc}]</span><br><span class="${s.pct >= 0 ? "up" : "down"}">${pc(s.pct)}</span>${big ? `<br><span class="stars ${side === "bull" ? "up" : "down"}">${"●".repeat(stars)}<span style="opacity:.25">${"●".repeat(5 - stars)}</span></span>` : `<br>${tag}`}</div>
+    <canvas></canvas><div class="lab">${big ? `<span class="logo" style="color:${side === "bull" ? "var(--up)" : "var(--down)"}">${esc(s.sym[0])}</span>` : ""}<b style="display:inline">${esc(s.sym)}</b> <span style="font-size:9px;opacity:.75">[${sc}]</span><br><span class="${s.pct >= 0 ? "up" : "down"}">${pc(s.pct)}</span>${big ? `<br><span class="stars ${side === "bull" ? "up" : "down"}">${"●".repeat(stars)}<span style="opacity:.25">${"●".repeat(5 - stars)}</span></span> ${spb}` : `<br>${tag} ${spb}`}</div>
     <span class="rk ${side === "bull" ? "up" : "down"}">${String(s.rank).padStart(2, "0")}</span>${big || s.rank <= 7 ? `<span class="px" ${big ? 'style="bottom:46%"' : ""}>${s.ltp.toLocaleString("en-IN", {minimumFractionDigits: 2})}</span>` : ""}${det}</div>`;
 }
 function sortedSideList(side) {
@@ -680,7 +702,16 @@ function stepChart(delta) {
   MTF = isIdx(MSYM) ? "5m" : MTF;
   loadChart();
 }
-function openChart(sym) { MSYM = sym; MTF = "5m"; $("modal").style.display = "flex"; $("tip").style.display = "none"; loadChart(); clearInterval(MQ); MQ = setInterval(liveCandle, 3000); }
+function openChart(sym, preferredTf, preferredStrat) {
+  MSYM = sym;
+  MTF = preferredTf || "15m";
+  if (preferredStrat) { TSTRAT = preferredStrat; LAY.trades = true; }
+  $("modal").style.display = "flex";
+  $("tip").style.display = "none";
+  loadChart();
+  clearInterval(MQ);
+  MQ = setInterval(liveCandle, 3000);
+}
 function closeChart() { $("modal").style.display = "none"; clearInterval(MQ); render(); }
 $("mx").onclick = closeChart; $("modal").onclick = e => { if (e.target.id === "modal") closeChart(); };
 if ($("mprev")) $("mprev").onclick = () => stepChart(-1);
@@ -1318,6 +1349,133 @@ window.openChart = openChart;     // tiles and cards call it from their HTML
       }, 60);
     });
   }
+
+  // ---------- SP BOT Radar (15m default: Pre-Signals, Top 20 BUY/SELL, Entering Top 20) ----------
+  function renderSpRadar() {
+    var body = $("sprBody");
+    if (!body) return;
+    if (!SPR_DATA) {
+      body.innerHTML = `<div class="spr-empty">Scanning SP BOT (${esc(SPR_TF)})...</div>`;
+      return;
+    }
+    var pre = SPR_DATA.pre_signals || [];
+    var buy = SPR_DATA.top20_buy || [];
+    var sell = SPR_DATA.top20_sell || [];
+    var enter = SPR_DATA.entering_top20 || [];
+    if ($("sprCntPre")) $("sprCntPre").textContent = pre.length;
+    if ($("sprCntBuy")) $("sprCntBuy").textContent = buy.length;
+    if ($("sprCntSell")) $("sprCntSell").textContent = sell.length;
+    if ($("sprCntEnter")) $("sprCntEnter").textContent = enter.length;
+    if ($("sprBadgeCount")) $("sprBadgeCount").textContent = pre.length;
+    var warmN = Number(SPR_DATA.warming || 0);
+    if ($("sprMeta")) {
+      $("sprMeta").textContent = warmN > 0
+        ? `TF: ${SPR_DATA.tf || SPR_TF} · ${SPR_DATA.scanned || 0}/${SPR_DATA.total_targets || 0} ready (loading ${warmN}...)`
+        : `TF: ${SPR_DATA.tf || SPR_TF} · Scanned ${SPR_DATA.scanned || 0} stocks`;
+    }
+
+    var rows = SPR_TAB === "pre" ? pre : (SPR_TAB === "buy" ? buy : (SPR_TAB === "sell" ? sell : enter));
+    if (!rows.length) {
+      body.innerHTML = warmN > 0
+        ? `<div class="spr-empty">Loading SP BOT (${esc(SPR_TF)})... ${SPR_DATA.scanned || 0}/${SPR_DATA.total_targets || 0} ready</div>`
+        : `<div class="spr-empty">No stocks in this filter right now (${esc(SPR_TF)}).</div>`;
+      return;
+    }
+    body.innerHTML = rows.map(function(it) {
+      var rk = it.in_top20 ? `Top #${it.rank}` : `Rank #${it.rank}`;
+      var pctCls = (it.pct || 0) >= 0 ? "up" : "down";
+      var flipInfo = it.next_flip_price != null ? `${esc(it.next_flip_label || "Flip")} ₹${Number(it.next_flip_price).toLocaleString("en-IN")}` : "";
+      var sigTime = it.entry_time && it.entry_time !== "-" ? ` · ${esc(it.trend || "")} @ ${esc(it.entry_time)}` : "";
+      return `<div class="spr-row" data-sym="${esc(it.sym)}">
+        <div>
+          <div class="spr-sym">${esc(it.sym)} ${spBadgeHTML(it.sym)}</div>
+          <div class="spr-sub">${rk} · ${esc(it.sector || "")}${sigTime}</div>
+        </div>
+        <div class="spr-num">
+          <div>₹${Number(it.ltp || 0).toLocaleString("en-IN", {minimumFractionDigits: 2})}</div>
+          <div class="${pctCls}">${pc(it.pct || 0)}</div>
+        </div>
+        <div class="spr-num">
+          <div style="color:#fbbf24;font-weight:700">${it.gap_pct != null ? it.gap_pct + "% gap" : "–"}</div>
+          <div class="muted" style="font-size:9.5px">${flipInfo}</div>
+        </div>
+      </div>`;
+    }).join("");
+    body.querySelectorAll(".spr-row[data-sym]").forEach(function(row) {
+      row.addEventListener("click", function() {
+        openChart(row.dataset.sym, SPR_TF, "SP BOT");
+      });
+    });
+  }
+
+  var sprWarmTimer = null;
+  async function loadSpRadar(force) {
+    try {
+      var cfg = loadSpCfg();
+      var q = new URLSearchParams({
+        tf: SPR_TF,
+        atr_mult: cfg.mult || "1.65",
+        atr_period: cfg.atr || "10",
+        target_mult: cfg.tgt || "1.9",
+        top_n: "40",
+        force: force ? "1" : "0",
+      });
+      var res = await fetch("/api/market-lab/sm/sp-radar?" + q.toString());
+      if (!res.ok || res.redirected) {
+        var b = $("sprBody");
+        if (b) {
+          b.innerHTML = res.status === 404
+            ? `<div class="spr-empty">Server restart required (404): restart <code>app.py</code> so <code>/api/market-lab/sm/sp-radar</code> is active.</div>`
+            : `<div class="spr-empty">SP Radar error (HTTP ${res.status}${res.redirected ? " · Login required" : ""}).</div>`;
+        }
+        return;
+      }
+      SPR_DATA = await res.json();
+      renderSpRadar();
+      if (D && !document.querySelector("#modal[style*=flex]")) tiles();
+      if (SPR_DATA && Number(SPR_DATA.warming || 0) > 0) {
+        clearTimeout(sprWarmTimer);
+        sprWarmTimer = setTimeout(function() { loadSpRadar(true); }, 2500);
+      }
+    } catch (e) {
+      var b = $("sprBody");
+      if (b && !SPR_DATA) b.innerHTML = `<div class="spr-empty">SP Radar network error: ${esc(e && e.message ? e.message : "failed")}</div>`;
+    }
+  }
+
+  var sprBtn = $("spradarBtn"), sprPanel = $("spradar"), sprClose = $("sprClose"), sprTfEl = $("sprTf"), sprRef = $("sprRefresh");
+  if (sprBtn && sprPanel) {
+    sprBtn.addEventListener("click", function() {
+      var open = sprPanel.classList.toggle("open");
+      sprBtn.classList.toggle("on", open);
+      if (open) loadSpRadar(false);
+    });
+  }
+  if (sprClose && sprPanel) {
+    sprClose.addEventListener("click", function() {
+      sprPanel.classList.remove("open");
+      if (sprBtn) sprBtn.classList.remove("on");
+    });
+  }
+  if (sprTfEl) {
+    sprTfEl.value = SPR_TF;
+    sprTfEl.addEventListener("change", function() {
+      SPR_TF = sprTfEl.value || "15m";
+      loadSpRadar(true);
+    });
+  }
+  if (sprRef) {
+    sprRef.addEventListener("click", function() { loadSpRadar(true); });
+  }
+  document.querySelectorAll(".spr-tab").forEach(function(tabBtn) {
+    tabBtn.addEventListener("click", function() {
+      SPR_TAB = tabBtn.dataset.tab || "pre";
+      document.querySelectorAll(".spr-tab").forEach(function(b) { b.classList.toggle("on", b === tabBtn); });
+      renderSpRadar();
+    });
+  });
+  setTimeout(function() { loadSpRadar(false); }, 1800);
+  setInterval(function() { loadSpRadar(false); }, 30000);
 })();
 
 (function() {
@@ -1339,6 +1497,133 @@ window.openChart = openChart;     // tiles and cards call it from their HTML
       }, 60);
     });
   }
+
+  // ---------- SP BOT Radar (15m default: Pre-Signals, Top 20 BUY/SELL, Entering Top 20) ----------
+  function renderSpRadar() {
+    var body = $("sprBody");
+    if (!body) return;
+    if (!SPR_DATA) {
+      body.innerHTML = `<div class="spr-empty">Scanning SP BOT (${esc(SPR_TF)})...</div>`;
+      return;
+    }
+    var pre = SPR_DATA.pre_signals || [];
+    var buy = SPR_DATA.top20_buy || [];
+    var sell = SPR_DATA.top20_sell || [];
+    var enter = SPR_DATA.entering_top20 || [];
+    if ($("sprCntPre")) $("sprCntPre").textContent = pre.length;
+    if ($("sprCntBuy")) $("sprCntBuy").textContent = buy.length;
+    if ($("sprCntSell")) $("sprCntSell").textContent = sell.length;
+    if ($("sprCntEnter")) $("sprCntEnter").textContent = enter.length;
+    if ($("sprBadgeCount")) $("sprBadgeCount").textContent = pre.length;
+    var warmN = Number(SPR_DATA.warming || 0);
+    if ($("sprMeta")) {
+      $("sprMeta").textContent = warmN > 0
+        ? `TF: ${SPR_DATA.tf || SPR_TF} · ${SPR_DATA.scanned || 0}/${SPR_DATA.total_targets || 0} ready (loading ${warmN}...)`
+        : `TF: ${SPR_DATA.tf || SPR_TF} · Scanned ${SPR_DATA.scanned || 0} stocks`;
+    }
+
+    var rows = SPR_TAB === "pre" ? pre : (SPR_TAB === "buy" ? buy : (SPR_TAB === "sell" ? sell : enter));
+    if (!rows.length) {
+      body.innerHTML = warmN > 0
+        ? `<div class="spr-empty">Loading SP BOT (${esc(SPR_TF)})... ${SPR_DATA.scanned || 0}/${SPR_DATA.total_targets || 0} ready</div>`
+        : `<div class="spr-empty">No stocks in this filter right now (${esc(SPR_TF)}).</div>`;
+      return;
+    }
+    body.innerHTML = rows.map(function(it) {
+      var rk = it.in_top20 ? `Top #${it.rank}` : `Rank #${it.rank}`;
+      var pctCls = (it.pct || 0) >= 0 ? "up" : "down";
+      var flipInfo = it.next_flip_price != null ? `${esc(it.next_flip_label || "Flip")} ₹${Number(it.next_flip_price).toLocaleString("en-IN")}` : "";
+      var sigTime = it.entry_time && it.entry_time !== "-" ? ` · ${esc(it.trend || "")} @ ${esc(it.entry_time)}` : "";
+      return `<div class="spr-row" data-sym="${esc(it.sym)}">
+        <div>
+          <div class="spr-sym">${esc(it.sym)} ${spBadgeHTML(it.sym)}</div>
+          <div class="spr-sub">${rk} · ${esc(it.sector || "")}${sigTime}</div>
+        </div>
+        <div class="spr-num">
+          <div>₹${Number(it.ltp || 0).toLocaleString("en-IN", {minimumFractionDigits: 2})}</div>
+          <div class="${pctCls}">${pc(it.pct || 0)}</div>
+        </div>
+        <div class="spr-num">
+          <div style="color:#fbbf24;font-weight:700">${it.gap_pct != null ? it.gap_pct + "% gap" : "–"}</div>
+          <div class="muted" style="font-size:9.5px">${flipInfo}</div>
+        </div>
+      </div>`;
+    }).join("");
+    body.querySelectorAll(".spr-row[data-sym]").forEach(function(row) {
+      row.addEventListener("click", function() {
+        openChart(row.dataset.sym, SPR_TF, "SP BOT");
+      });
+    });
+  }
+
+  var sprWarmTimer = null;
+  async function loadSpRadar(force) {
+    try {
+      var cfg = loadSpCfg();
+      var q = new URLSearchParams({
+        tf: SPR_TF,
+        atr_mult: cfg.mult || "1.65",
+        atr_period: cfg.atr || "10",
+        target_mult: cfg.tgt || "1.9",
+        top_n: "40",
+        force: force ? "1" : "0",
+      });
+      var res = await fetch("/api/market-lab/sm/sp-radar?" + q.toString());
+      if (!res.ok || res.redirected) {
+        var b = $("sprBody");
+        if (b) {
+          b.innerHTML = res.status === 404
+            ? `<div class="spr-empty">Server restart required (404): restart <code>app.py</code> so <code>/api/market-lab/sm/sp-radar</code> is active.</div>`
+            : `<div class="spr-empty">SP Radar error (HTTP ${res.status}${res.redirected ? " · Login required" : ""}).</div>`;
+        }
+        return;
+      }
+      SPR_DATA = await res.json();
+      renderSpRadar();
+      if (D && !document.querySelector("#modal[style*=flex]")) tiles();
+      if (SPR_DATA && Number(SPR_DATA.warming || 0) > 0) {
+        clearTimeout(sprWarmTimer);
+        sprWarmTimer = setTimeout(function() { loadSpRadar(true); }, 2500);
+      }
+    } catch (e) {
+      var b = $("sprBody");
+      if (b && !SPR_DATA) b.innerHTML = `<div class="spr-empty">SP Radar network error: ${esc(e && e.message ? e.message : "failed")}</div>`;
+    }
+  }
+
+  var sprBtn = $("spradarBtn"), sprPanel = $("spradar"), sprClose = $("sprClose"), sprTfEl = $("sprTf"), sprRef = $("sprRefresh");
+  if (sprBtn && sprPanel) {
+    sprBtn.addEventListener("click", function() {
+      var open = sprPanel.classList.toggle("open");
+      sprBtn.classList.toggle("on", open);
+      if (open) loadSpRadar(false);
+    });
+  }
+  if (sprClose && sprPanel) {
+    sprClose.addEventListener("click", function() {
+      sprPanel.classList.remove("open");
+      if (sprBtn) sprBtn.classList.remove("on");
+    });
+  }
+  if (sprTfEl) {
+    sprTfEl.value = SPR_TF;
+    sprTfEl.addEventListener("change", function() {
+      SPR_TF = sprTfEl.value || "15m";
+      loadSpRadar(true);
+    });
+  }
+  if (sprRef) {
+    sprRef.addEventListener("click", function() { loadSpRadar(true); });
+  }
+  document.querySelectorAll(".spr-tab").forEach(function(tabBtn) {
+    tabBtn.addEventListener("click", function() {
+      SPR_TAB = tabBtn.dataset.tab || "pre";
+      document.querySelectorAll(".spr-tab").forEach(function(b) { b.classList.toggle("on", b === tabBtn); });
+      renderSpRadar();
+    });
+  });
+  setTimeout(function() { loadSpRadar(false); }, 1800);
+  setInterval(function() { loadSpRadar(false); }, 30000);
 })();
 
 (function() {
@@ -1411,4 +1696,131 @@ window.openChart = openChart;     // tiles and cards call it from their HTML
       }, 220);
     });
   }
+
+  // ---------- SP BOT Radar (15m default: Pre-Signals, Top 20 BUY/SELL, Entering Top 20) ----------
+  function renderSpRadar() {
+    var body = $("sprBody");
+    if (!body) return;
+    if (!SPR_DATA) {
+      body.innerHTML = `<div class="spr-empty">Scanning SP BOT (${esc(SPR_TF)})...</div>`;
+      return;
+    }
+    var pre = SPR_DATA.pre_signals || [];
+    var buy = SPR_DATA.top20_buy || [];
+    var sell = SPR_DATA.top20_sell || [];
+    var enter = SPR_DATA.entering_top20 || [];
+    if ($("sprCntPre")) $("sprCntPre").textContent = pre.length;
+    if ($("sprCntBuy")) $("sprCntBuy").textContent = buy.length;
+    if ($("sprCntSell")) $("sprCntSell").textContent = sell.length;
+    if ($("sprCntEnter")) $("sprCntEnter").textContent = enter.length;
+    if ($("sprBadgeCount")) $("sprBadgeCount").textContent = pre.length;
+    var warmN = Number(SPR_DATA.warming || 0);
+    if ($("sprMeta")) {
+      $("sprMeta").textContent = warmN > 0
+        ? `TF: ${SPR_DATA.tf || SPR_TF} · ${SPR_DATA.scanned || 0}/${SPR_DATA.total_targets || 0} ready (loading ${warmN}...)`
+        : `TF: ${SPR_DATA.tf || SPR_TF} · Scanned ${SPR_DATA.scanned || 0} stocks`;
+    }
+
+    var rows = SPR_TAB === "pre" ? pre : (SPR_TAB === "buy" ? buy : (SPR_TAB === "sell" ? sell : enter));
+    if (!rows.length) {
+      body.innerHTML = warmN > 0
+        ? `<div class="spr-empty">Loading SP BOT (${esc(SPR_TF)})... ${SPR_DATA.scanned || 0}/${SPR_DATA.total_targets || 0} ready</div>`
+        : `<div class="spr-empty">No stocks in this filter right now (${esc(SPR_TF)}).</div>`;
+      return;
+    }
+    body.innerHTML = rows.map(function(it) {
+      var rk = it.in_top20 ? `Top #${it.rank}` : `Rank #${it.rank}`;
+      var pctCls = (it.pct || 0) >= 0 ? "up" : "down";
+      var flipInfo = it.next_flip_price != null ? `${esc(it.next_flip_label || "Flip")} ₹${Number(it.next_flip_price).toLocaleString("en-IN")}` : "";
+      var sigTime = it.entry_time && it.entry_time !== "-" ? ` · ${esc(it.trend || "")} @ ${esc(it.entry_time)}` : "";
+      return `<div class="spr-row" data-sym="${esc(it.sym)}">
+        <div>
+          <div class="spr-sym">${esc(it.sym)} ${spBadgeHTML(it.sym)}</div>
+          <div class="spr-sub">${rk} · ${esc(it.sector || "")}${sigTime}</div>
+        </div>
+        <div class="spr-num">
+          <div>₹${Number(it.ltp || 0).toLocaleString("en-IN", {minimumFractionDigits: 2})}</div>
+          <div class="${pctCls}">${pc(it.pct || 0)}</div>
+        </div>
+        <div class="spr-num">
+          <div style="color:#fbbf24;font-weight:700">${it.gap_pct != null ? it.gap_pct + "% gap" : "–"}</div>
+          <div class="muted" style="font-size:9.5px">${flipInfo}</div>
+        </div>
+      </div>`;
+    }).join("");
+    body.querySelectorAll(".spr-row[data-sym]").forEach(function(row) {
+      row.addEventListener("click", function() {
+        openChart(row.dataset.sym, SPR_TF, "SP BOT");
+      });
+    });
+  }
+
+  var sprWarmTimer = null;
+  async function loadSpRadar(force) {
+    try {
+      var cfg = loadSpCfg();
+      var q = new URLSearchParams({
+        tf: SPR_TF,
+        atr_mult: cfg.mult || "1.65",
+        atr_period: cfg.atr || "10",
+        target_mult: cfg.tgt || "1.9",
+        top_n: "40",
+        force: force ? "1" : "0",
+      });
+      var res = await fetch("/api/market-lab/sm/sp-radar?" + q.toString());
+      if (!res.ok || res.redirected) {
+        var b = $("sprBody");
+        if (b) {
+          b.innerHTML = res.status === 404
+            ? `<div class="spr-empty">Server restart required (404): restart <code>app.py</code> so <code>/api/market-lab/sm/sp-radar</code> is active.</div>`
+            : `<div class="spr-empty">SP Radar error (HTTP ${res.status}${res.redirected ? " · Login required" : ""}).</div>`;
+        }
+        return;
+      }
+      SPR_DATA = await res.json();
+      renderSpRadar();
+      if (D && !document.querySelector("#modal[style*=flex]")) tiles();
+      if (SPR_DATA && Number(SPR_DATA.warming || 0) > 0) {
+        clearTimeout(sprWarmTimer);
+        sprWarmTimer = setTimeout(function() { loadSpRadar(true); }, 2500);
+      }
+    } catch (e) {
+      var b = $("sprBody");
+      if (b && !SPR_DATA) b.innerHTML = `<div class="spr-empty">SP Radar network error: ${esc(e && e.message ? e.message : "failed")}</div>`;
+    }
+  }
+
+  var sprBtn = $("spradarBtn"), sprPanel = $("spradar"), sprClose = $("sprClose"), sprTfEl = $("sprTf"), sprRef = $("sprRefresh");
+  if (sprBtn && sprPanel) {
+    sprBtn.addEventListener("click", function() {
+      var open = sprPanel.classList.toggle("open");
+      sprBtn.classList.toggle("on", open);
+      if (open) loadSpRadar(false);
+    });
+  }
+  if (sprClose && sprPanel) {
+    sprClose.addEventListener("click", function() {
+      sprPanel.classList.remove("open");
+      if (sprBtn) sprBtn.classList.remove("on");
+    });
+  }
+  if (sprTfEl) {
+    sprTfEl.value = SPR_TF;
+    sprTfEl.addEventListener("change", function() {
+      SPR_TF = sprTfEl.value || "15m";
+      loadSpRadar(true);
+    });
+  }
+  if (sprRef) {
+    sprRef.addEventListener("click", function() { loadSpRadar(true); });
+  }
+  document.querySelectorAll(".spr-tab").forEach(function(tabBtn) {
+    tabBtn.addEventListener("click", function() {
+      SPR_TAB = tabBtn.dataset.tab || "pre";
+      document.querySelectorAll(".spr-tab").forEach(function(b) { b.classList.toggle("on", b === tabBtn); });
+      renderSpRadar();
+    });
+  });
+  setTimeout(function() { loadSpRadar(false); }, 1800);
+  setInterval(function() { loadSpRadar(false); }, 30000);
 })();

@@ -1,5 +1,5 @@
-import { lazy, Suspense } from 'react'
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
+import { lazy, Suspense, useEffect, useRef } from 'react'
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router'
 import { Providers } from '@/app/providers'
 import { AuthSync } from '@/components/auth/AuthSync'
 import { ThemeBrandAssets } from '@/components/brand/ThemeBrandAssets'
@@ -162,12 +162,43 @@ function PageTitleUpdater() {
   return null
 }
 
+function ScrollMemory() {
+  const { pathname } = useLocation()
+  const positionsRef = useRef<Record<string, number>>({})
+  const activePathRef = useRef(pathname)
+
+  useEffect(() => {
+    const onScroll = () => {
+      positionsRef.current[activePathRef.current] = window.scrollY
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
+
+  useEffect(() => {
+    activePathRef.current = pathname
+    const saved = positionsRef.current[pathname] ?? 0
+    const restore = () => window.scrollTo({ top: saved, behavior: 'auto' })
+    const raf = window.requestAnimationFrame(restore)
+    const t1 = window.setTimeout(restore, 80)
+    const t2 = window.setTimeout(restore, 250)
+    return () => {
+      window.cancelAnimationFrame(raf)
+      window.clearTimeout(t1)
+      window.clearTimeout(t2)
+    }
+  }, [pathname])
+
+  return null
+}
+
 function App() {
   return (
     <Providers>
       <BrowserRouter>
         <ThemeBrandAssets />
         <PageTitleUpdater />
+        <ScrollMemory />
         <AuthSync>
           <Suspense fallback={<PageLoader />}>
             <Routes>

@@ -47,6 +47,7 @@ function formatNumber(num: number): string {
 
 export default function OITracker() {
   const { mode, appMode } = useThemeStore()
+  const [chartMode, setChartMode] = useState<'oi' | 'change'>('oi')
   const {
     toolsFnoExchanges: fnoExchanges,
     defaultToolsFnoExchange: defaultFnoExchange,
@@ -204,8 +205,13 @@ export default function OITracker() {
     // Use integer indices for x-axis to force even spacing
     const xIndices = chain.map((_, i) => i)
     const tickLabels = chain.map((item) => item.strike.toString())
-    const ceOILots = chain.map((item) => Math.round(item.ce_oi / lotSize))
-    const peOILots = chain.map((item) => Math.round(item.pe_oi / lotSize))
+    const isChg = chartMode === 'change'
+    const ceOILots = chain.map((item) =>
+      Math.round(((isChg ? (item as { ce_oi_change?: number }).ce_oi_change : item.ce_oi) ?? 0) / lotSize)
+    )
+    const peOILots = chain.map((item) =>
+      Math.round(((isChg ? (item as { pe_oi_change?: number }).pe_oi_change : item.pe_oi) ?? 0) / lotSize)
+    )
 
     // Show every Nth tick to avoid label overlap
     const tickStep = Math.max(1, Math.floor(chain.length / 15))
@@ -217,9 +223,11 @@ export default function OITracker() {
         x: xIndices,
         y: ceOILots,
         type: 'bar' as const,
-        name: 'Call Options OI (lots)',
+        name: isChg ? 'Call OI Change (lots)' : 'Call Options OI (lots)',
         marker: { color: themeColors.ceBar },
-        hovertemplate: 'Strike %{text}<br>CE OI: %{y:,}<extra></extra>',
+        hovertemplate: isChg
+          ? 'Strike %{text}<br>CE OI Chg: %{y:+,}<extra></extra>'
+          : 'Strike %{text}<br>CE OI: %{y:,}<extra></extra>',
         text: tickLabels,
         textposition: 'none' as const,
       },
@@ -227,9 +235,11 @@ export default function OITracker() {
         x: xIndices,
         y: peOILots,
         type: 'bar' as const,
-        name: 'Put Options OI (lots)',
+        name: isChg ? 'Put OI Change (lots)' : 'Put Options OI (lots)',
         marker: { color: themeColors.peBar },
-        hovertemplate: 'Strike %{text}<br>PE OI: %{y:,}<extra></extra>',
+        hovertemplate: isChg
+          ? 'Strike %{text}<br>PE OI Chg: %{y:+,}<extra></extra>'
+          : 'Strike %{text}<br>PE OI: %{y:,}<extra></extra>',
         text: tickLabels,
         textposition: 'none' as const,
       },
@@ -314,7 +324,7 @@ export default function OITracker() {
     }
 
     return { data, layout }
-  }, [oiData, themeColors, selectedExpiry, selectedUnderlying])
+  }, [oiData, themeColors, selectedExpiry, selectedUnderlying, chartMode])
 
   const plotConfig: Partial<PlotlyTypes.Config> = useMemo(
     () => ({
@@ -409,6 +419,28 @@ export default function OITracker() {
               ))}
             </SelectContent>
           </Select>
+
+          {/* OI vs OI Change toggle */}
+          <div className="flex rounded-md border overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setChartMode('oi')}
+              className={`px-2.5 py-1 text-xs font-medium ${
+                chartMode === 'oi' ? 'bg-primary text-primary-foreground' : 'bg-background text-muted-foreground'
+              }`}
+            >
+              Total OI
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartMode('change')}
+              className={`px-2.5 py-1 text-xs font-medium ${
+                chartMode === 'change' ? 'bg-primary text-primary-foreground' : 'bg-background text-muted-foreground'
+              }`}
+            >
+              OI Change
+            </button>
+          </div>
 
           {/* Refresh */}
           <Button variant="outline" size="sm" onClick={fetchOIData} disabled={isLoading}>

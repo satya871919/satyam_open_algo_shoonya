@@ -689,6 +689,35 @@ def api_sm_live():
     return _json_resp(F.snapshot(paths=paths))
 
 
+@market_lab_bp.route("/api/market-lab/sm/sp-radar", methods=["GET"])
+@limiter.limit("60/minute")
+@check_session_validity
+def api_sm_sp_radar():
+    _ensure_booted()
+    from market_lab.sm.sp_radar import scan_sp_radar
+
+    tf = request.args.get("tf", "15m")
+    atr_mult = request.args.get("atr_mult", default=1.65, type=float)
+    atr_period = request.args.get("atr_period", default=10.0, type=float)
+    target_mult = request.args.get("target_mult", default=1.9, type=float)
+    top_n = request.args.get("top_n", default=40, type=int)
+    force = request.args.get("force", "0") == "1"
+    try:
+        return _json_resp(
+            scan_sp_radar(
+                tf=tf,
+                atr_mult=atr_mult,
+                atr_period=atr_period,
+                target_mult=target_mult,
+                top_n=top_n,
+                force=force,
+            )
+        )
+    except Exception as exc:
+        logger.warning("api_sm_sp_radar error: %s", exc)
+        return _json_resp({"error": str(exc)}, 500)
+
+
 @market_lab_bp.route("/api/market-lab/sm/tip", methods=["GET"])
 @limiter.limit("300/minute")
 @check_session_validity

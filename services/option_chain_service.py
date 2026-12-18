@@ -45,7 +45,10 @@ Strike Labels (different for CE and PE):
     - Strike ABOVE ATM: CE is OTM, PE is ITM
 """
 
-from datetime import UTC, datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+import threading
+import time
 from typing import Any
 
 from database.auth_db import get_auth_token_broker
@@ -72,6 +75,97 @@ from utils.constants import CRYPTO_EXCHANGES, INSTRUMENT_PERPFUT
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+_PREV_OI_LOCK = threading.Lock()
+_PREV_OI_CACHE: dict[tuple[str, str], float] = {}
+_PREV_OI_INFLIGHT: set[tuple[str, str]] = set()
+_FYERS_BACKOFF_UNTIL = 0.0
+
+
+def _warm_prev_oi_async(
+    symbols: list[dict[str, Any]],
+    options_exchange: str,
+    api_key: str,
+    day_key: str,
+) -> None:
+    """Populate previous-day OI fast in parallel once per day for Shoonya ΔOI."""
+    if not symbols or not api_key:
+        return
+
+    def _worker() -> None:
+        try:
+            from services.history_service import get_history
+
+            now_ist = datetime.now(UTC) + timedelta(hours=5, minutes=30)
+            end_str = now_ist.strftime("%Y-%m-%d")
+            start_str = (now_ist - timedelta(days=10)).strftime("%Y-%m-%d")
+
+            def _fetch_one(sym: str) -> tuple[str, float | None]:
+                try:
+                    ok, resp, _ = get_history(
+                        symbol=sym,
+                        exchange=options_exchange,
+                        interval="D",
+                        start_date=start_str,
+                        end_date=end_str,
+                        api_key=api_key,
+                    )
+                    rows = (resp.get("data") or []) if ok else []
+                    if len(rows) >= 2:
+                        return sym, float(rows[-2].get("oi") or 0)
+                    return sym, 0.0
+                except Exception:
+                    return sym, None
+
+            sym_names = [s["symbol"] for s in symbols if s.get("oi", 0) > 0]
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for sym, prev_oi in pool.map(_fetch_one, sym_names):
+                    with _PREV_OI_LOCK:
+                        if prev_oi is not None:
+                            _PREV_OI_CACHE[(sym, day_key)] = prev_oi
+                        _PREV_OI_INFLIGHT.discard((sym, day_key))
+        except Exception as exc:
+            logger.debug(f"Background prev_oi warm skipped: {exc}")
+        finally:
+            with _PREV_OI_LOCK:
+                for item in symbols:
+                    _PREV_OI_INFLIGHT.discard((item["symbol"], day_key))
+
+    threading.Thread(target=_worker, daemon=True, name="oi-prev-warm").start()
+
+
+def _compute_shoonya_oi_changes(
+    chain_symbols: list[dict[str, Any]],
+    quotes_map: dict[str, dict[str, Any]],
+    options_exchange: str,
+    api_key: str,
+) -> None:
+    """Fill missing `oi_change` in quotes_map using cached previous-day OI."""
+    day_key = (datetime.now(UTC) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
+    to_warm: list[dict[str, Any]] = []
+
+    with _PREV_OI_LOCK:
+        for item in chain_symbols:
+            for side in ("ce", "pe"):
+                leg = item.get(side)
+                if not leg or not leg.get("exists"):
+                    continue
+                sym = leg["symbol"]
+                q = quotes_map.get(sym)
+                if not q or "oi_change" in q:
+                    continue
+                cur_oi = float(q.get("oi") or 0)
+                if cur_oi <= 0:
+                    continue
+                cache_key = (sym, day_key)
+                if cache_key in _PREV_OI_CACHE:
+                    q["oi_change"] = int(cur_oi - _PREV_OI_CACHE[cache_key])
+                elif cache_key not in _PREV_OI_INFLIGHT:
+                    _PREV_OI_INFLIGHT.add(cache_key)
+                    to_warm.append({"symbol": sym, "oi": cur_oi})
+
+    if to_warm:
+        _warm_prev_oi_async(to_warm, options_exchange, api_key, day_key)
 
 
 def _reference_metadata(symbol: str, exchange: str) -> dict[str, str]:
@@ -316,6 +410,96 @@ def _attach_chain_greeks(
             leg["gamma"] = greeks["gamma"]
             leg["theta"] = greeks["theta"]
             leg["vega"] = greeks["vega"]
+
+
+def _try_fyers_option_quotes_map(
+    base_symbol: str,
+    options_exchange: str,
+    final_expiry: str,
+    chain_symbols: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Fast-path: populate quotes_map for all strikes in 1 Fyers optionchain call (~0.1s)."""
+    global _FYERS_BACKOFF_UNTIL
+    if time.monotonic() < _FYERS_BACKOFF_UNTIL:
+        return {}
+    try:
+        from broker.fyers_auto_login import get_fyers_client
+        from services.hybrid_data_router import to_fyers_symbol
+
+        client = get_fyers_client()
+        if client is None:
+            return {}
+
+        spot_exch = (
+            "NSE_INDEX"
+            if base_symbol.upper() in ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50")
+            else ("BSE_INDEX" if base_symbol.upper() in ("SENSEX", "BANKEX", "SENSEX50") else ("BSE" if options_exchange == "BFO" else "NSE"))
+        )
+        fyers_sym = to_fyers_symbol(base_symbol, spot_exch)
+        strike_count = max(10, min(50, len(chain_symbols)))
+
+        resp = client.optionchain({"symbol": fyers_sym, "strikecount": strike_count, "timestamp": ""})
+        if not isinstance(resp, dict) or resp.get("s") != "ok":
+            code = resp.get("code") if isinstance(resp, dict) else None
+            msg = str(resp.get("message", "") if isinstance(resp, dict) else "").lower()
+            if code in (-360, 429) or "limit" in msg:
+                _FYERS_BACKOFF_UNTIL = time.monotonic() + 900.0
+                logger.warning("Fyers optionchain rate-limited (backing off 15m): %s", msg)
+            return {}
+
+        data = resp.get("data") or {}
+        if final_expiry:
+            try:
+                target_dt = datetime.strptime(final_expiry.upper(), "%d%b%y").strftime("%d-%m-%Y")
+                expiry_ts = ""
+                for exp_item in data.get("expiryData") or []:
+                    if str(exp_item.get("date") or "") == target_dt:
+                        expiry_ts = str(exp_item.get("expiry") or "")
+                        break
+                if expiry_ts:
+                    resp2 = client.optionchain(
+                        {"symbol": fyers_sym, "strikecount": strike_count, "timestamp": expiry_ts}
+                    )
+                    if isinstance(resp2, dict) and resp2.get("s") == "ok":
+                        data = resp2.get("data") or {}
+            except Exception:
+                pass
+
+        # Map (strike_float, "CE"|"PE") -> Fyers quote dict
+        fyers_by_key: dict[tuple[float, str], dict[str, Any]] = {}
+        for row in data.get("optionsChain") or []:
+            s = row.get("strike_price")
+            otype = str(row.get("option_type") or "").upper()
+            if s is None or float(s) <= 0 or otype not in ("CE", "PE"):
+                continue
+            ltp = float(row.get("ltp") or 0)
+            ltpch = float(row.get("ltpch") or 0)
+            fyers_by_key[(float(s), otype)] = {
+                "ltp": ltp,
+                "bid": float(row.get("bid") or 0),
+                "ask": float(row.get("ask") or 0),
+                "bid_qty": 0,
+                "ask_qty": 0,
+                "open": 0,
+                "high": 0,
+                "low": 0,
+                "prev_close": round(ltp - ltpch, 2) if ltp > 0 else 0,
+                "volume": int(row.get("volume") or 0),
+                "oi": int(row.get("oi") or 0),
+                "oi_change": int(row.get("oich") or 0),
+            }
+
+        out: dict[str, dict[str, Any]] = {}
+        for item in chain_symbols:
+            strike_f = float(item["strike"])
+            if item["ce"]["exists"] and (strike_f, "CE") in fyers_by_key:
+                out[item["ce"]["symbol"]] = fyers_by_key[(strike_f, "CE")]
+            if item["pe"]["exists"] and (strike_f, "PE") in fyers_by_key:
+                out[item["pe"]["symbol"]] = fyers_by_key[(strike_f, "PE")]
+        return out
+    except Exception as exc:
+        logger.debug(f"Fyers option chain fast-path skipped: {exc}")
+        return {}
 
 
 def get_option_chain(
@@ -580,14 +764,22 @@ def get_option_chain(
                         500,
                     )
             else:
-                success, quotes_response, status_code = get_multiquotes(
-                    symbols=symbols_to_fetch, api_key=api_key
+                fyers_map = _try_fyers_option_quotes_map(
+                    base_symbol, options_exchange, final_expiry, chain_symbols
                 )
-                if not success and is_broker_busy(status_code):
-                    # Refused before reaching the broker (gthread only).
-                    # A chain of zero prices would look like a dead
-                    # market, so say what happened instead.
-                    return False, quotes_response, status_code
+                if fyers_map:
+                    quotes_map = fyers_map
+                    success = True
+                    status_code = 200
+                else:
+                    success, quotes_response, status_code = get_multiquotes(
+                        symbols=symbols_to_fetch, api_key=api_key
+                    )
+                    if not success and is_broker_busy(status_code):
+                        # Refused before reaching the broker (gthread only).
+                        # A chain of zero prices would look like a dead
+                        # market, so say what happened instead.
+                        return False, quotes_response, status_code
 
             # Build the quote lookup map from whichever branch produced results.
             if not quotes_map and success and "results" in quotes_response:
@@ -599,6 +791,8 @@ def get_option_chain(
                             quotes_map[symbol] = result["data"]
                         elif "error" not in result:
                             quotes_map[symbol] = result
+            if quotes_map:
+                _compute_shoonya_oi_changes(chain_symbols, quotes_map, options_exchange, api_key)
         else:
             logger.info(
                 f"Structure-only option chain ({len(symbols_to_fetch)} symbols); skipping live quotes"
@@ -627,6 +821,7 @@ def get_option_chain(
                     "prev_close": ce_quote.get("prev_close", 0),
                     "volume": ce_quote.get("volume", 0),
                     "oi": ce_quote.get("oi", 0),
+                    "oi_change": ce_quote.get("oi_change", 0),
                     "lotsize": item["ce"]["lotsize"],
                     "tick_size": item["ce"]["tick_size"],
                 }
@@ -651,6 +846,7 @@ def get_option_chain(
                     "prev_close": pe_quote.get("prev_close", 0),
                     "volume": pe_quote.get("volume", 0),
                     "oi": pe_quote.get("oi", 0),
+                    "oi_change": pe_quote.get("oi_change", 0),
                     "lotsize": item["pe"]["lotsize"],
                     "tick_size": item["pe"]["tick_size"],
                 }

@@ -244,6 +244,102 @@ def _fetch_daily_oi_changes(
     return results
 
 
+def _try_fyers_oi_chain(
+    underlying: str, options_exchange: str, expiry_date: str, strike_count: int = 20
+) -> dict[str, Any] | None:
+    """Fast-path: fetch current OI + daily OI change (`oich`) in one Fyers optionchain call (~0.1s)."""
+    try:
+        from broker.fyers_auto_login import get_fyers_client
+        from services.hybrid_data_router import to_fyers_symbol
+
+        client = get_fyers_client()
+        if client is None:
+            return None
+
+        spot_exch = (
+            "NSE_INDEX"
+            if underlying.upper() in NSE_INDEX_SYMBOLS
+            else ("BSE_INDEX" if underlying.upper() in BSE_INDEX_SYMBOLS else ("BSE" if options_exchange == "BFO" else "NSE"))
+        )
+        fyers_sym = to_fyers_symbol(underlying, spot_exch)
+
+        # Resolve expiry timestamp if expiry_date is provided
+        resp = client.optionchain({"symbol": fyers_sym, "strikecount": strike_count, "timestamp": ""})
+        if not isinstance(resp, dict) or resp.get("s") != "ok":
+            return None
+
+        data = resp.get("data") or {}
+        expiry_ts = ""
+        if expiry_date:
+            try:
+                target_dt = datetime.strptime(expiry_date.upper(), "%d%b%y").strftime("%d-%m-%Y")
+                for exp_item in data.get("expiryData") or []:
+                    if str(exp_item.get("date") or "") == target_dt:
+                        expiry_ts = str(exp_item.get("expiry") or "")
+                        break
+            except Exception:
+                pass
+
+        if expiry_ts:
+            resp2 = client.optionchain(
+                {"symbol": fyers_sym, "strikecount": strike_count, "timestamp": expiry_ts}
+            )
+            if isinstance(resp2, dict) and resp2.get("s") == "ok":
+                data = resp2.get("data") or {}
+
+        chain_rows = data.get("optionsChain") or []
+        if not chain_rows:
+            return None
+
+        spot_price = 0.0
+        by_strike: dict[float, dict[str, Any]] = {}
+        for row in chain_rows:
+            strike = row.get("strike_price")
+            if strike is None or float(strike) <= 0:
+                if row.get("ltp"):
+                    spot_price = float(row["ltp"])
+                continue
+            s_val = float(strike)
+            entry = by_strike.setdefault(
+                s_val,
+                {
+                    "strike": int(s_val) if s_val.is_integer() else s_val,
+                    "ce_oi": 0,
+                    "pe_oi": 0,
+                    "ce_oi_change": 0,
+                    "pe_oi_change": 0,
+                },
+            )
+            otype = str(row.get("option_type") or "").upper()
+            oi_val = int(row.get("oi") or 0)
+            oich_val = int(row.get("oich") or 0)
+            if otype == "CE":
+                entry["ce_oi"] = oi_val
+                entry["ce_oi_change"] = oich_val
+            elif otype == "PE":
+                entry["pe_oi"] = oi_val
+                entry["pe_oi_change"] = oich_val
+
+        if not by_strike:
+            return None
+
+        oi_chain = [by_strike[k] for k in sorted(by_strike)]
+        atm_strike = (
+            min(by_strike.keys(), key=lambda s: abs(s - spot_price))
+            if spot_price > 0
+            else oi_chain[len(oi_chain) // 2]["strike"]
+        )
+        return {
+            "spot_price": spot_price,
+            "atm_strike": int(atm_strike) if float(atm_strike).is_integer() else atm_strike,
+            "oi_chain": oi_chain,
+            "spot_exch": spot_exch,
+        }
+    except Exception as exc:
+        logger.debug(f"Fyers OI Profile fast-path skipped for {underlying}: {exc}")
+        return None
+
+
 def get_oi_profile_data(
     underlying: str,
     exchange: str,
@@ -274,7 +370,55 @@ def get_oi_profile_data(
         elif options_exchange in ("BSE_INDEX", "BSE"):
             options_exchange = "BFO"
 
-        # Step 1: Get option chain (current OI via multiquotes - efficient)
+        # Fast-path: Fyers v3 optionchain returns OI + daily OI change in ~0.1s
+        fyers_oi = _try_fyers_oi_chain(underlying, options_exchange, expiry_date, strike_count=20)
+        if fyers_oi is not None:
+            futures_info = _find_futures_symbol(underlying, options_exchange, expiry_date, api_key)
+            futures_symbol = futures_info["symbol"] if futures_info else underlying
+            fut_exchange = futures_info["exchange"] if futures_info else fyers_oi["spot_exch"]
+
+            ist = pytz.timezone("Asia/Kolkata")
+            start_date, end_date = _resolve_trading_window(days, ist)
+
+            from services.hybrid_data_router import get_hybrid_history
+
+            candles = []
+            ok_h, hist_resp, _ = get_hybrid_history(
+                symbol=underlying if fyers_oi["spot_exch"].endswith("_INDEX") else futures_symbol,
+                exchange=fyers_oi["spot_exch"] if fyers_oi["spot_exch"].endswith("_INDEX") else fut_exchange,
+                interval=interval,
+                start_date=start_date,
+                end_date=end_date,
+            )
+            if ok_h and hist_resp.get("data"):
+                candles = hist_resp["data"]
+                for c in candles:
+                    if "time" not in c and "timestamp" in c:
+                        try:
+                            ts_val = c["timestamp"]
+                            c["time"] = int(ts_val // 1000) if ts_val > 1e12 else int(ts_val)
+                        except (TypeError, ValueError):
+                            pass
+                candles = _cap_last_n_trading_dates(candles, days, ist)
+
+            return (
+                True,
+                {
+                    "status": "success",
+                    "underlying": underlying,
+                    "spot_price": fyers_oi["spot_price"],
+                    "atm_strike": fyers_oi["atm_strike"],
+                    "lot_size": 1,
+                    "expiry_date": expiry_date,
+                    "futures_symbol": futures_symbol,
+                    "interval": interval,
+                    "candles": candles,
+                    "oi_chain": fyers_oi["oi_chain"],
+                },
+                200,
+            )
+
+        # Step 1: Fallback to Shoonya option chain (current OI via multiquotes)
         success, chain_response, status_code = get_option_chain(
             underlying=underlying,
             exchange=exchange,
