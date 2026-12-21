@@ -775,9 +775,11 @@ def api_sm_orderflow():
 
     try:
         limit = max(1, min(60, int(request.args.get("limit", "20") or 20)))
+        sector = request.args.get("sector") or None
+        sort_by = (request.args.get("sort") or "setup").strip().lower()
         with F.LOCK:
             stocks_copy = dict(F.STATE["stocks"])
-        snap = OF.build_snapshot(stocks_copy, limit=limit)
+        snap = OF.build_snapshot(stocks_copy, limit=limit, sector=sector, sort_by=sort_by)
         ER.record_and_evaluate(snap["tiles"], is_demo=snap["demo"])
         snap["alerts_enabled"] = ER.alerts_enabled()
         return _json_resp(snap)

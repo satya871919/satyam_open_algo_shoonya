@@ -404,22 +404,35 @@ function renderTip(s) {
   const pocPct = poc && ltp ? ((ltp / poc - 1) * 100) : null;
   const buyPct = vp && vp.buyPct != null ? vp.buyPct : null;
   const deltaCr = vp && vp.deltaCr != null ? vp.deltaCr : null;
+  const obData = d && d.order_book;
+  const obImb = obData && obData.imbalance_pct != null ? Number(obData.imbalance_pct) : null;
   const checks = [
     vwPct != null ? (vwPct >= 0 ? 1 : -1) : 0,
     pocPct != null ? (pocPct >= 0 ? 1 : -1) : 0,
     buyPct != null ? (buyPct >= 52 ? 1 : buyPct <= 48 ? -1 : 0) : 0,
-    deltaCr != null ? (deltaCr >= 0 ? 1 : -1) : 0
+    deltaCr != null ? (deltaCr >= 0 ? 1 : -1) : 0,
+    obImb != null ? (obImb > 0 ? 1 : obImb < 0 ? -1 : 0) : 0
   ];
   const avail = checks.filter(x => x !== 0).length;
   const bullN = checks.filter(x => x > 0).length;
   const bearN = checks.filter(x => x < 0).length;
   let sumTxt = "Loading 5-minute candles for VWAP, POC & volume split…";
   if (d) {
+    const tail = obImb == null ? " One check could not be read from this source." : "";
     if (avail === 0) sumTxt = "Volume checks unavailable for this symbol. Order book could not be read.";
-    else if (bullN >= bearN && bullN > 0) sumTxt = `${bullN} of ${avail} checks lean bullish. One check could not be read from this source.`;
-    else sumTxt = `${bearN} of ${avail} checks lean bearish. One check could not be read from this source.`;
+    else if (bullN >= bearN && bullN > 0) sumTxt = `${bullN} of ${avail} checks lean bullish.${tail}`;
+    else sumTxt = `${bearN} of ${avail} checks lean bearish.${tail}`;
   }
   const dotCls = v => v > 0 ? "bull" : v < 0 ? "bear" : "unk";
+  const obEstTag = obData && obData.estimated ? " (est.)" : "";
+  const obDepthTxt = obImb == null
+    ? "Unknown: no order-book depth from this source"
+    : obImb > 0
+      ? `+${obImb.toFixed(2)}% more bids than offers${obEstTag}`
+      : obImb < 0
+        ? `-${Math.abs(obImb).toFixed(2)}% more offers than bids${obEstTag}`
+        : `Balanced (0.00% bid/offer diff)${obEstTag}`;
+  const obDepthCls = obImb == null ? "muted" : obImb > 0 ? "up" : obImb < 0 ? "down" : "";
   const obList = (d && d.order_blocks) || (d && d.read && d.read.order_blocks) || (s.read && s.read.ob ? [s.read.ob] : []);
   const sideDir = s.side === "bull" ? 1 : -1;
   const sideObs = obList.filter(z => z && z.dir === sideDir);
@@ -437,7 +450,7 @@ function renderTip(s) {
       <div class="tip-row"><span class="tip-k"><i class="tip-dot ${dotCls(checks[1])}"></i>Price vs POC</span><span class="tip-v ${pocPct == null ? "muted" : pocPct >= 0 ? "up" : "down"}">${pocPct != null ? `${pc(pocPct)} from the busiest price` : "–"}</span></div>
       <div class="tip-row"><span class="tip-k"><i class="tip-dot ${dotCls(checks[2])}"></i>Buy share</span><span class="tip-v ${buyPct == null ? "muted" : buyPct >= 52 ? "up" : buyPct <= 48 ? "down" : ""}">${buyPct != null ? `${buyPct}% of volume was buying` : "–"}</span></div>
       <div class="tip-row"><span class="tip-k"><i class="tip-dot ${dotCls(checks[3])}"></i>Volume delta</span><span class="tip-v ${deltaCr == null ? "muted" : deltaCr >= 0 ? "up" : "down"}">${deltaCr != null ? `${deltaCr >= 0 ? "+" : "-"}₹${Math.abs(deltaCr).toFixed(1)} cr net` : "–"}</span></div>
-      <div class="tip-row"><span class="tip-k"><i class="tip-dot unk"></i>Order book</span><span class="tip-v muted">Unknown: no order-book depth from this source</span></div>
+      <div class="tip-row"><span class="tip-k"><i class="tip-dot ${dotCls(checks[4])}"></i>Order book</span><span class="tip-v ${obDepthCls}">${esc(obDepthTxt)}</span></div>
     </div>
     <div class="tip-ob">
       <div class="tip-obh">Order Block</div>

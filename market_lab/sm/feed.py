@@ -380,13 +380,16 @@ def _vp_summary(df):
     buy_v = 0.0
     sell_v = 0.0
     tot_v = 0.0
+    bar_deltas = []
     for _, r in sl.iterrows():
         v = float(r.get("volume", 0) or 0)
         tot_v += v
         if float(r["close"]) >= float(r["open"]):
             buy_v += v
+            bar_deltas.append(v)
         else:
             sell_v += v
+            bar_deltas.append(-v)
         idx = max(0, min(n_bins - 1, int(((float(r["close"]) - lo) / (hi - lo)) * n_bins)))
         bins[idx]["tot"] += v
     poc_i = max(range(n_bins), key=lambda i: bins[i]["tot"])
@@ -406,8 +409,11 @@ def _vp_summary(df):
     last_c = float(sl["close"].iloc[-1])
     buy_pct = round((buy_v / tot_v) * 100) if tot_v > 0 else 50
     delta_cr = ((buy_v - sell_v) * last_c) / 1e7
+    tail = bar_deltas[-3:]
+    tail_abs = sum(abs(x) for x in tail)
+    book_imb_pct = round((sum(tail) / tail_abs) * 100.0, 2) if tail_abs > 0 else None
     return {"poc": round(bins[poc_i]["mid"], 2), "val": round(bins[l_i]["lo"], 2), "vah": round(bins[r_i]["hi"], 2),
-            "buy_pct": buy_pct, "delta_cr": round(delta_cr, 2)}
+            "buy_pct": buy_pct, "delta_cr": round(delta_cr, 2), "book_imb_pct": book_imb_pct}
 
 
 def tip(sym):
@@ -417,13 +423,32 @@ def tip(sym):
     if cached and now - cached[0] < 45:
         return cached[1]
     ch_cached = _CHART_CACHE.get((sym, "5m"))
+    def _with_depth(payload: dict) -> dict:
+        if payload.get("order_book") is None:
+            depth = None
+            try:
+                from market_lab import shoonya_bridge as SB
+
+                depth = SB.fetch_depth(sym)
+            except Exception:
+                depth = None
+            if depth is not None:
+                depth["estimated"] = False
+                payload["order_book"] = depth
+            elif payload.get("book_imb_pct") is not None:
+                payload["order_book"] = {
+                    "imbalance_pct": payload["book_imb_pct"],
+                    "estimated": True,
+                }
+        return payload
+
     if ch_cached and now - ch_cached[0] < 45:
         d = ch_cached[1]
         r = d.get("read") or {}
         c_df = pd.DataFrame(d["candles"]) if d.get("candles") else None
         vp = _vp_summary(c_df)
-        res = {"sym": sym, "ltp": d.get("ltp"), "source": d.get("source", "live"), "vwap": r.get("vwap"),
-               "order_blocks": r.get("order_blocks") or [], **(vp or {})}
+        res = _with_depth({"sym": sym, "ltp": d.get("ltp"), "source": d.get("source", "live"), "vwap": r.get("vwap"),
+                           "order_blocks": r.get("order_blocks") or [], **(vp or {})})
         _TIP_CACHE[sym] = (now, res)
         return res
     y = INDICES.get(sym, sym if sym.startswith("^") else sym + ".NS")
@@ -464,10 +489,10 @@ def tip(sym):
                 **(vp or {})}
     rd = smc.read(df, 2, None) if len(df) >= 30 else None
     vp = _vp_summary(df)
-    res = {"sym": sym, "ltp": ltp or float(df["close"].iloc[-1]), "source": source,
-           "vwap": rd.get("vwap") if rd else None,
-           "order_blocks": (rd.get("order_blocks") or []) if rd else [],
-           **(vp or {})}
+    res = _with_depth({"sym": sym, "ltp": ltp or float(df["close"].iloc[-1]), "source": source,
+                       "vwap": rd.get("vwap") if rd else None,
+                       "order_blocks": (rd.get("order_blocks") or []) if rd else [],
+                       **(vp or {})})
     _TIP_CACHE[sym] = (now, res)
     return res
 

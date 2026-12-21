@@ -113,6 +113,37 @@ def fetch_quote(sym: str) -> dict[str, Any] | None:
         return None
 
 
+def fetch_depth(sym: str) -> dict[str, Any] | None:
+    """Fetch live Level-2 order-book depth (bids vs offers) from active broker."""
+    oa_sym, oa_exch = symbol_to_openalgo(sym)
+    if oa_exch in ("NSE_INDEX", "BSE_INDEX"):
+        return None
+    auth_token, feed_token, broker = get_session_credentials()
+    if not auth_token or not broker:
+        return None
+    try:
+        from services.depth_service import get_depth_with_auth
+
+        ok, resp, _ = get_depth_with_auth(auth_token, feed_token, broker, oa_sym, oa_exch)
+        if not ok:
+            return None
+        data = resp.get("data") or {}
+        tbq = float(data.get("totalbuyqty") or 0)
+        tsq = float(data.get("totalsellqty") or 0)
+        tot = tbq + tsq
+        if tot <= 0:
+            return None
+        imb_pct = round(((tbq - tsq) / tot) * 100.0, 2)
+        return {
+            "totalbuyqty": int(tbq),
+            "totalsellqty": int(tsq),
+            "imbalance_pct": imb_pct,
+        }
+    except Exception as exc:
+        logger.debug("Depth fetch error for %s: %s", sym, exc)
+        return None
+
+
 def fetch_multiquotes(syms: list[str]) -> dict[str, dict[str, Any]]:
     """Fetch batch live quotes via OpenAlgo/Shoonya multiquotes API."""
     if not syms:
