@@ -788,6 +788,45 @@ def api_sm_orderflow():
         return _json_resp({"error": str(exc)}, 500)
 
 
+def _parse_tf_seconds(raw_tf: str | None) -> int:
+    s = (raw_tf or "60").strip().lower()
+    if s.endswith("m") and s[:-1].isdigit():
+        return max(5, int(s[:-1]) * 60)
+    if s.endswith("h") and s[:-1].isdigit():
+        return max(60, int(s[:-1]) * 3600)
+    if s.endswith("s") and s[:-1].isdigit():
+        return max(5, int(s[:-1]))
+    try:
+        val = int(s)
+        # Treat bare small integers <= 240 as minutes if <= 15? No, keep seconds if >= 15 else minutes?
+        # Standardize: if <= 15 (like 1, 3, 5, 15) treat as minutes; >= 30 treat as seconds.
+        return val * 60 if 1 <= val <= 15 else max(5, val)
+    except ValueError:
+        return 60
+
+
+@market_lab_bp.route("/api/market-lab/sm/tick-orderflow", methods=["GET"])
+@limiter.limit("120/minute")
+@check_session_validity
+def api_sm_tick_orderflow():
+    from market_lab.sm.tick_orderflow import GLOBAL_TICK_STORE
+
+    symbol = (request.args.get("symbol") or "").strip()
+    if not symbol:
+        return _json_resp({"error": "symbol is required"}, 400)
+    exchange = (request.args.get("exchange") or "").strip() or None
+    tf_sec = _parse_tf_seconds(request.args.get("tf"))
+    raw_step = request.args.get("step")
+    price_step = float(raw_step) if raw_step else None
+    snap = GLOBAL_TICK_STORE.get_snapshot(
+        symbol=symbol,
+        timeframe_sec=tf_sec,
+        exchange=exchange,
+        price_step=price_step,
+    )
+    return _json_resp(snap)
+
+
 @market_lab_bp.route("/api/market-lab/sm/edge-report", methods=["GET"])
 @limiter.limit("60/minute")
 @check_session_validity

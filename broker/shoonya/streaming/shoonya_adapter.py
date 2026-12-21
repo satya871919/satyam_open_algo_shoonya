@@ -1461,6 +1461,13 @@ class ShoonyaWebSocketAdapter(BaseBrokerWebSocketAdapter):
         self.logger.debug(f"[{mode_str}] Publishing data for {symbol}")
         self.publish_market_data(topic, normalized_data)
 
+        try:
+            from market_lab.sm.tick_orderflow import record_shoonya_tick
+
+            record_shoonya_tick(symbol, exchange, normalized_data)
+        except Exception:
+            pass
+
     def _normalize_market_data(
         self, data: dict[str, Any], msg_type: str, mode: int, scrip: str
     ) -> dict[str, Any]:

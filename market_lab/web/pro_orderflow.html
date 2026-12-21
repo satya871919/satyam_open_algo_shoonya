@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OrderFlow Pro — HVN + Heavy Absorption + DOM</title>
+  <script src="/api/market-lab/view/lightweight-charts.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      width: 100%;
+      background: #0b0e14;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+      overflow: hidden;
+    }
+    .topbar {
+      height: 44px;
+      background: #111622;
+      border-bottom: 1px solid #1e293b;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      gap: 10px;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: 0.4px;
+      color: #f8fafc;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: #1e293b;
+      color: #94a3b8;
+      font-weight: 600;
+    }
+    .badge.live {
+      background: rgba(16, 185, 129, 0.18);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.4);
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    input.sym {
+      background: #0b0e14;
+      border: 1px solid #334155;
+      color: #f8fafc;
+      padding: 5px 10px;
+      border-radius: 5px;
+      font-size: 12px;
+      width: 140px;
+      text-transform: uppercase;
+      font-weight: 600;
+    }
+    .tf-btn, .act-btn {
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: #cbd5e1;
+      padding: 5px 10px;
+      border-radius: 5px;
+      font-size: 12px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .tf-btn.active {
+      background: #2563eb;
+      border-color: #3b82f6;
+      color: #ffffff;
+    }
+    .act-btn:hover { background: #334155; }
+    .stage {
+      position: relative;
+      height: calc(100vh - 44px);
+      width: 100%;
+      display: flex;
+    }
+    #chartWrap {
+      position: relative;
+      flex: 1;
+      height: 100%;
+      overflow: hidden;
+    }
+    #chart {
+      width: 100%;
+      height: 100%;
+    }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 5;
+    }
+    #domWrap {
+      width: 118px;
+      height: 100%;
+      background: #0d1119;
+      border-left: 1px solid #1e293b;
+      position: relative;
+      flex-shrink: 0;
+    }
+    #domCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .hud {
+      position: absolute;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 8px 16px;
+      display: flex;
+      gap: 20px;
+      backdrop-filter: blur(6px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    }
+    .hud-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+    .hud-lbl {
+      font-size: 10px;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .hud-val {
+      font-size: 13px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+    .pos { color: #10b981; }
+    .neg { color: #ef4444; }
+    .amb { color: #f59e0b; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <span>ORDERFLOW PRO</span>
+      <span id="modeBadge" class="badge">OHLCV</span>
+      <span id="statusText" style="font-size:11px;color:#64748b;font-weight:400;"></span>
+    </div>
+    <div class="controls">
+      <input id="symInput" class="sym" value="RELIANCE" placeholder="SYMBOL" />
+      <button class="tf-btn active" data-tf="1m">1m</button>
+      <button class="tf-btn" data-tf="3m">3m</button>
+      <button class="tf-btn" data-tf="5m">5m</button>
+      <button class="tf-btn" data-tf="15m">15m</button>
+      <button id="loadBtn" class="act-btn">Load</button>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div id="chartWrap">
+      <div id="chart"></div>
+      <canvas id="overlay"></canvas>
+      <div class="hud">
+        <div class="hud-item">
+          <span class="hud-lbl">Buy Share</span>
+          <span id="hudBuy" class="hud-val">—</span>
+        </div>
+        <div class="hud-item">
+          <span class="hud-lbl">CVD</span>
+          <span id="hudCvd" class="hud-val">—</span>
+        </div>
+        <div class="hud-item">
+          <span class="hud-lbl">Book Imb</span>
+          <span id="hudBook" class="hud-val">—</span>
+        </div>
+        <div class="hud-item">
+          <span class="hud-lbl">POC / VWAP</span>
+          <span id="hudPoc" class="hud-val">—</span>
+        </div>
+        <div class="hud-item">
+          <span class="hud-lbl">Setup Score</span>
+          <span id="hudScore" class="hud-val">—</span>
+        </div>
+      </div>
+    </div>
+    <div id="domWrap">
+      <canvas id="domCanvas"></canvas>
+    </div>
+  </div>
+
+  <script src="/api/market-lab/view/pro_orderflow.js"></script>
+</body>
+</html>
