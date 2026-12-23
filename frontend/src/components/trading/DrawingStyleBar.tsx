@@ -92,6 +92,46 @@ export function placeBar(
   }
 }
 
+const STORAGE_KEY = 'trading:drawing-style-bar-pos'
+
+function readSavedPos(): { left: number; top: number } | null {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { left?: unknown; top?: unknown }
+    if (
+      typeof parsed?.left === 'number' &&
+      Number.isFinite(parsed.left) &&
+      typeof parsed?.top === 'number' &&
+      Number.isFinite(parsed.top)
+    ) {
+      return { left: parsed.left, top: parsed.top }
+    }
+  } catch {
+    // Ignore storage errors (private mode / SSR)
+  }
+  return null
+}
+
+function savePos(pos: { left: number; top: number }) {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(pos))
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clampToPane(
+  pos: { left: number; top: number },
+  pane: { width: number; height: number },
+  bar: { width: number; height: number }
+): { left: number; top: number } {
+  return {
+    left: Math.round(clamp(pos.left, EDGE, Math.max(EDGE, pane.width - bar.width - EDGE))),
+    top: Math.round(clamp(pos.top, EDGE, Math.max(EDGE, pane.height - AXIS - bar.height))),
+  }
+}
+
 export function DrawingStyleBar({
   sel,
   onStyle,
@@ -106,10 +146,21 @@ export function DrawingStyleBar({
 }: Props) {
   const [open, setOpen] = useState<Panel | null>(null)
   const [levels, setLevels] = useState<DrawLevels | null>(null)
+  const [customPos, setCustomPos] = useState<{ left: number; top: number } | null>(() =>
+    readSavedPos()
+  )
   const [pos, setPos] = useState<{ left: number; top: number; upward: boolean } | null>(null)
+  const [dragging, setDragging] = useState(false)
   /** The fill opacity while its slider is held, before it is written. */
   const [opacity, setOpacity] = useState<number | null>(null)
   const ref = useRef<HTMLDivElement>(null)
+  const dragRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    startLeft: number
+    startTop: number
+  } | null>(null)
 
   // A new selection closes whatever was open for the old one.
   const selId = sel?.id ?? null
@@ -124,20 +175,70 @@ export function DrawingStyleBar({
     return () => window.removeEventListener('mousedown', close)
   }, [open])
 
-  // Placed once per selection change, before paint. Not on every pointer move:
-  // the bar is a DOM element and the chart repaints far more often than this.
+  // Keep the bar at the user's custom position (or top-centre by default),
+  // clamped inside the pane. Never chases the drawing when it moves.
   useLayoutEffect(() => {
     const bar = ref.current
     const pane = bar?.parentElement
     if (!sel || !bar || !pane) return
-    const at = placeBar(
-      sel.box,
+    const paneSize = { width: pane.clientWidth, height: pane.clientHeight }
+    const barSize = { width: bar.offsetWidth, height: bar.offsetHeight }
+    const at = customPos
+      ? clampToPane(customPos, paneSize, barSize)
+      : placeBar(null, paneSize, barSize)
+    // In the lower half of the pane a panel opens upward, so it is not cut off.
+    setPos({ ...at, upward: at.top > pane.clientHeight / 2 })
+  }, [sel, customPos])
+
+  const onBarPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    const target = e.target as HTMLElement | null
+    if (
+      target?.closest('button, input, select, [role="button"]') &&
+      !target.closest('[data-drawbar-grip]')
+    ) {
+      return
+    }
+    const bar = ref.current
+    if (!bar || !pos) return
+    e.preventDefault()
+    e.stopPropagation()
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startLeft: pos.left,
+      startTop: pos.top,
+    }
+    setDragging(true)
+    bar.setPointerCapture?.(e.pointerId)
+  }
+
+  const onBarPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    const bar = ref.current
+    const pane = bar?.parentElement
+    if (!drag || drag.pointerId !== e.pointerId || !bar || !pane) return
+    const next = clampToPane(
+      {
+        left: drag.startLeft + (e.clientX - drag.startX),
+        top: drag.startTop + (e.clientY - drag.startY),
+      },
       { width: pane.clientWidth, height: pane.clientHeight },
       { width: bar.offsetWidth, height: bar.offsetHeight }
     )
-    // In the lower half of the pane a panel opens upward, so it is not cut off.
-    setPos({ ...at, upward: at.top > pane.clientHeight / 2 })
-  }, [sel])
+    setCustomPos(next)
+    setPos({ ...next, upward: next.top > pane.clientHeight / 2 })
+  }
+
+  const onBarPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== e.pointerId) return
+    dragRef.current = null
+    setDragging(false)
+    ref.current?.releasePointerCapture?.(e.pointerId)
+    if (customPos) savePos(customPos)
+  }
 
   if (!sel) return null
 
@@ -167,10 +268,34 @@ export function DrawingStyleBar({
       ref={ref}
       role="toolbar"
       aria-label={`${sel.name} properties`}
-      className="absolute z-30 flex items-center gap-0.5 rounded-lg border bg-background/95 p-1 shadow-lg backdrop-blur"
+      onPointerDown={onBarPointerDown}
+      onPointerMove={onBarPointerMove}
+      onPointerUp={onBarPointerEnd}
+      onPointerCancel={onBarPointerEnd}
+      className={cn(
+        'absolute z-30 flex items-center gap-0.5 rounded-lg border bg-background/95 p-1 shadow-lg backdrop-blur',
+        dragging && 'cursor-grabbing select-none'
+      )}
       style={pos ? { left: pos.left, top: pos.top } : { left: 0, top: 0, visibility: 'hidden' }}
     >
-      <span className="hidden max-w-[9rem] truncate px-1.5 text-xs font-medium @xl:block">
+      <span
+        data-drawbar-grip=""
+        title="Drag toolbar"
+        className={cn(
+          'flex h-7 w-4 shrink-0 touch-none select-none items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground',
+          dragging ? 'cursor-grabbing' : 'cursor-grab'
+        )}
+      >
+        <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor" aria-hidden="true">
+          <circle cx="2" cy="3" r="1" />
+          <circle cx="6" cy="3" r="1" />
+          <circle cx="2" cy="7" r="1" />
+          <circle cx="6" cy="7" r="1" />
+          <circle cx="2" cy="11" r="1" />
+          <circle cx="6" cy="11" r="1" />
+        </svg>
+      </span>
+      <span className="hidden max-w-[9rem] cursor-grab truncate px-1.5 text-xs font-medium select-none @xl:block">
         {sel.name}
       </span>
       <div className={cn(sep, 'hidden @xl:block')} />

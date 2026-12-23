@@ -1159,6 +1159,7 @@ export class TradingTerminal {
   private loadingOlder: { chart: ReturnType<typeof createChart>; ticket: number } | null = null
   private noMoreHistory = false
   private volumeOn = true
+  private indicatorLegendCollapsed = false
   private gridV = true
   private gridH = true
   private drawShortcuts: Record<string, string> = {}
@@ -3029,6 +3030,7 @@ export class TradingTerminal {
 
     // Re-apply everything the rebuild just discarded.
     this.chart.setGridOptions({ vertLines: this.gridV, horzLines: this.gridH })
+    if (this.indicatorLegendCollapsed) this.chart.setIndicatorLegendCollapsed?.(true)
     if (!this.preparingWorkspace) {
       this.chartToolsReady = this.restoreChartContent(this.chart)
     }
@@ -3148,6 +3150,7 @@ export class TradingTerminal {
     // Absent means shown: only an explicit '0' hides it, so existing panes and
     // a first visit both keep volume.
     this.volumeOn = this.lsGet('vol') !== '0'
+    this.indicatorLegendCollapsed = this.lsGet('indicator-legend-collapsed') === '1'
     try {
       const raw = this.lsGet('chartsettings')
       const parsed = raw ? (JSON.parse(raw) as Record<string, string | number | boolean>) : null
@@ -4278,6 +4281,7 @@ export class TradingTerminal {
     chart.setAlertState(this.alertJson)
     this.attachAlerts(chart)
     this.restoreFoldedPanes(chart)
+    if (this.indicatorLegendCollapsed) chart.setIndicatorLegendCollapsed?.(true)
     this.followHistory()
     // The restore needed only its own studies; the picker needs everything.
     this.completeIndicatorCatalogue()
@@ -5280,6 +5284,11 @@ export class TradingTerminal {
     if (!sameIndicatorRecords(this.activeIndicators, next)) {
       this.activeIndicators = next
       this.lsSet('indicators', JSON.stringify({ version: 2, indicators: this.activeIndicators }))
+    }
+    const collapsed = this.chart.indicatorLegendCollapsed?.()
+    if (typeof collapsed === 'boolean' && collapsed !== this.indicatorLegendCollapsed) {
+      this.indicatorLegendCollapsed = collapsed
+      this.lsSet('indicator-legend-collapsed', collapsed ? '1' : '0')
     }
     const announced = this.listIndicators().map(({ id, name }) => ({ id, name }))
     if (!sameIndicatorInstances(this.announcedIndicators, announced)) {

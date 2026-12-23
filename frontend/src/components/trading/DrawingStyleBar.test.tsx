@@ -145,4 +145,54 @@ describe('what each control writes', () => {
     expect(screen.queryByRole('button', { name: 'Extend' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Levels' })).toBeNull()
   })
+
+  it('lets the user drag the toolbar to a custom position and keeps it there across selection moves', () => {
+    const handlers = {
+      onStyle: vi.fn(),
+      onSettings: vi.fn(),
+      onDelete: vi.fn(),
+      onEditText: vi.fn(),
+      onDuplicate: vi.fn(),
+      onOrder: vi.fn(),
+      onHide: vi.fn(),
+      readLevels: vi.fn(() => LEVELS),
+      onLevels: vi.fn(),
+    }
+    const { container, rerender } = render(<DrawingStyleBar sel={SEL} {...handlers} />)
+    Object.defineProperty(container, 'clientWidth', { configurable: true, value: 800 })
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 500 })
+
+    const toolbar = screen.getByRole('toolbar', { name: 'Fib Retracement properties' })
+    Object.defineProperty(toolbar, 'offsetWidth', { configurable: true, value: 300 })
+    Object.defineProperty(toolbar, 'offsetHeight', { configurable: true, value: 36 })
+
+    // Re-render with a new sel reference so useLayoutEffect measures with mocked dimensions
+    rerender(<DrawingStyleBar sel={{ ...SEL }} {...handlers} />)
+
+    const grip = screen.getByTitle('Drag toolbar')
+    fireEvent.pointerDown(grip, { pointerId: 1, button: 0, clientX: 260, clientY: 16 })
+    fireEvent.pointerMove(toolbar, { pointerId: 1, clientX: 120, clientY: 96 })
+    fireEvent.pointerUp(toolbar, { pointerId: 1, clientX: 120, clientY: 96 })
+
+    const leftAfterDrag = toolbar.style.left
+    const topAfterDrag = toolbar.style.top
+    expect(leftAfterDrag).toBe('110px')
+    expect(topAfterDrag).toBe('86px')
+
+    // Moving the drawing (changing sel.box) or selecting a new drawing keeps the toolbar put
+    rerender(
+      <DrawingStyleBar
+        sel={{
+          ...SEL,
+          id: 'd2',
+          name: 'Trend Line',
+          box: { left: 500, top: 320, right: 700, bottom: 380 },
+        }}
+        {...handlers}
+      />
+    )
+    const movedToolbar = screen.getByRole('toolbar', { name: 'Trend Line properties' })
+    expect(movedToolbar.style.left).toBe(leftAfterDrag)
+    expect(movedToolbar.style.top).toBe(topAfterDrag)
+  })
 })
