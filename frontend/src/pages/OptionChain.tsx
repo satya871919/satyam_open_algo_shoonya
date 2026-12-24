@@ -1,4 +1,13 @@
-import { Check, ChevronsUpDown, RefreshCw, TrendingUp, Wifi, WifiOff } from 'lucide-react'
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsUpDown,
+  RefreshCw,
+  TrendingUp,
+  Wifi,
+  WifiOff,
+} from 'lucide-react'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { oiProfileApi } from '@/api/oi-profile'
 import {
@@ -19,6 +28,7 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command'
+import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import {
   Select,
@@ -27,17 +37,24 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { useOptionChainLive } from '@/hooks/useOptionChainLive'
 import { useOptionChainPreferences } from '@/hooks/useOptionChainPreferences'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
+import {
+  calculateBreakeven,
+  calculateBuildup,
+  calculateDex,
+  calculateDteDays,
+  calculateGex,
+  calculateIntrinsicValue,
+  calculateItmProb,
+  calculateMaxPain,
+  calculatePctChange,
+  calculatePop,
+  calculateTimeValue,
+  formatExposureCr,
+  formatIndianCompact,
+} from '@/lib/optionChainAnalytics'
 import { serverSentence } from '@/lib/serverSentence'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
@@ -54,26 +71,6 @@ const STRIKE_COUNTS = [
   { value: 20, label: '20 strikes' },
   { value: 25, label: '25 strikes' },
 ]
-
-// Format number in lakhs (divide by 100000)
-function formatInLakhs(num: number | undefined | null): string {
-  if (num === undefined || num === null || num === 0) return '0'
-  const lakhs = num / 100000
-  if (lakhs >= 100) {
-    return `${lakhs.toFixed(0)}L`
-  } else if (lakhs >= 10) {
-    return `${lakhs.toFixed(1)}L`
-  } else if (lakhs >= 1) {
-    return `${lakhs.toFixed(2)}L`
-  } else {
-    // Less than 1 lakh, show in thousands
-    const thousands = num / 1000
-    if (thousands >= 1) {
-      return `${thousands.toFixed(1)}K`
-    }
-    return num.toLocaleString()
-  }
-}
 
 function formatPrice(num: number | undefined | null): string {
   if (num === undefined || num === null) return '0.00'
@@ -157,6 +154,58 @@ function getMaxValue(chain: OptionStrike[], dataSource: BarDataSource): number {
   return maxVal || 1
 }
 
+interface ChainExtremes {
+  maxCeOi: number
+  maxPeOi: number
+  maxCeVol: number
+  maxPeVol: number
+  maxAbsGex: number
+  maxAbsDex: number
+}
+
+function getChainExtremes(
+  chain: OptionStrike[],
+  spotPrice: number
+): ChainExtremes {
+  let maxCeOi = 0
+  let maxPeOi = 0
+  let maxCeVol = 0
+  let maxPeVol = 0
+  let maxAbsGex = 0
+  let maxAbsDex = 0
+
+  chain.forEach((strike) => {
+    const ceOi = strike.ce?.oi ?? 0
+    const peOi = strike.pe?.oi ?? 0
+    const ceVol = strike.ce?.volume ?? 0
+    const peVol = strike.pe?.volume ?? 0
+
+    if (ceOi > maxCeOi) maxCeOi = ceOi
+    if (peOi > maxPeOi) maxPeOi = peOi
+    if (ceVol > maxCeVol) maxCeVol = ceVol
+    if (peVol > maxPeVol) maxPeVol = peVol
+
+    const ceGex = calculateGex(strike.ce?.gamma, ceOi, spotPrice, 'ce')
+    const peGex = calculateGex(strike.pe?.gamma, peOi, spotPrice, 'pe')
+    const ceDex = calculateDex(strike.ce?.delta, ceOi, spotPrice)
+    const peDex = calculateDex(strike.pe?.delta, peOi, spotPrice)
+
+    if (ceGex !== null) maxAbsGex = Math.max(maxAbsGex, Math.abs(ceGex))
+    if (peGex !== null) maxAbsGex = Math.max(maxAbsGex, Math.abs(peGex))
+    if (ceDex !== null) maxAbsDex = Math.max(maxAbsDex, Math.abs(ceDex))
+    if (peDex !== null) maxAbsDex = Math.max(maxAbsDex, Math.abs(peDex))
+  })
+
+  return {
+    maxCeOi: maxCeOi || 1,
+    maxPeOi: maxPeOi || 1,
+    maxCeVol: maxCeVol || 1,
+    maxPeVol: maxPeVol || 1,
+    maxAbsGex: maxAbsGex || 1,
+    maxAbsDex: maxAbsDex || 1,
+  }
+}
+
 interface PlaceOrderParams {
   symbol: string
   exchange: string
@@ -165,377 +214,388 @@ interface PlaceOrderParams {
   tickSize: number
 }
 
-interface OptionChainRowProps {
+interface OptionChainSideRowProps {
+  side: 'ce' | 'pe'
   strike: OptionStrike
   previousStrike: OptionStrike | undefined
+  baselineOiMap: Map<string, number>
+  extremes: ChainExtremes
   maxBarValue: number
-  visibleCeColumns: ColumnKey[]
-  visiblePeColumns: ColumnKey[]
+  spotPrice: number
+  forwardPrice: number
+  visibleColumns: ColumnKey[]
   barDataSource: BarDataSource
   barStyle: BarStyle
   optionExchange: string
+  hoveredStrike: number | null
+  onHoverStrike: (strike: number | null) => void
   onPlaceOrder: (params: PlaceOrderParams) => void
 }
 
-// Memoized row component to prevent unnecessary re-renders
-const OptionChainRow = React.memo(function OptionChainRow({
+const COL_WIDTH_CLASS = 'w-[98px] shrink-0 px-2 box-border'
+
+const OptionChainSideRow = React.memo(function OptionChainSideRow({
+  side,
   strike,
   previousStrike,
+  baselineOiMap,
+  extremes,
   maxBarValue,
-  visibleCeColumns,
-  visiblePeColumns,
+  spotPrice,
+  forwardPrice,
+  visibleColumns,
   barDataSource,
   barStyle,
   optionExchange,
+  hoveredStrike,
+  onHoverStrike,
   onPlaceOrder,
-}: OptionChainRowProps) {
-  const ce = strike.ce
-  const pe = strike.pe
-  const label = ce?.label ?? pe?.label ?? ''
+}: OptionChainSideRowProps) {
+  const leg = side === 'ce' ? strike.ce : strike.pe
+  const prevLeg = side === 'ce' ? previousStrike?.ce : previousStrike?.pe
+  const label = strike.ce?.label ?? strike.pe?.label ?? ''
   const isATM = label === 'ATM'
+  const isHovered = hoveredStrike === strike.strike
 
-  // For CE: OTM means strike > ATM (label starts with OTM)
-  // For PE: OTM means strike < ATM (which is ITM for CE)
-  const isCeOTM = label.startsWith('OTM')
-  const isPeOTM = label.startsWith('ITM')
+  const isITM =
+    side === 'ce'
+      ? spotPrice > 0
+        ? strike.strike < spotPrice
+        : label.startsWith('ITM')
+      : spotPrice > 0
+        ? strike.strike > spotPrice
+        : label.startsWith('OTM')
 
-  // Flash animation for LTP changes
-  const ceLtpChanged = previousStrike?.ce?.ltp !== undefined && previousStrike.ce.ltp !== ce?.ltp
-  const peLtpChanged = previousStrike?.pe?.ltp !== undefined && previousStrike.pe.ltp !== pe?.ltp
-
-  const ceFlashClass = ceLtpChanged
-    ? ce && previousStrike?.ce && ce.ltp > previousStrike.ce.ltp
-      ? 'bg-green-500/30'
-      : 'bg-red-500/30'
-    : ''
-  const peFlashClass = peLtpChanged
-    ? pe && previousStrike?.pe && pe.ltp > previousStrike.pe.ltp
-      ? 'bg-green-500/30'
-      : 'bg-red-500/30'
+  const ltpChanged = prevLeg?.ltp !== undefined && prevLeg.ltp !== leg?.ltp
+  const flashClass = ltpChanged
+    ? leg && prevLeg && leg.ltp > prevLeg.ltp
+      ? 'bg-emerald-500/30 rounded px-1'
+      : 'bg-rose-500/30 rounded px-1'
     : ''
 
-  const ceSpread = ce && ce.bid > 0 && ce.ask > 0 ? ce.ask - ce.bid : 0
-  const peSpread = pe && pe.bid > 0 && pe.ask > 0 ? pe.ask - pe.bid : 0
+  const spread = leg && leg.bid > 0 && leg.ask > 0 ? leg.ask - leg.bid : 0
+  const spreadClass =
+    spread <= 1 ? 'text-emerald-400' : spread <= 2 ? 'text-amber-400' : 'text-rose-400'
+  const pctChg = calculatePctChange(leg?.ltp, leg?.prev_close)
 
-  const ceSpreadClass =
-    ceSpread <= 1 ? 'text-green-500' : ceSpread <= 2 ? 'text-yellow-500' : 'text-red-500'
-  const peSpreadClass =
-    peSpread <= 1 ? 'text-green-500' : peSpread <= 2 ? 'text-yellow-500' : 'text-red-500'
+  const refFut = forwardPrice > 0 ? forwardPrice : spotPrice
+  const intSpot = calculateIntrinsicValue(side, strike.strike, spotPrice)
+  const timeSpot = calculateTimeValue(leg?.ltp, intSpot)
+  const intFut = calculateIntrinsicValue(side, strike.strike, refFut)
+  const timeFut = calculateTimeValue(leg?.ltp, intFut)
 
-  // Bar values based on data source
-  const ceBarValue = barDataSource === 'oi' ? ce?.oi : ce?.volume
-  const peBarValue = barDataSource === 'oi' ? pe?.oi : pe?.volume
-  const ceBarPercent = ceBarValue ? Math.min((ceBarValue / maxBarValue) * 100, 100) : 0
-  const peBarPercent = peBarValue ? Math.min((peBarValue / maxBarValue) * 100, 100) : 0
+  const gex = calculateGex(leg?.gamma, leg?.oi, spotPrice, side)
+  const dex = calculateDex(leg?.delta, leg?.oi, spotPrice)
+  const oiDelta = leg ? (leg.oi ?? 0) - (baselineOiMap.get(leg.symbol) ?? leg.oi ?? 0) : 0
+  const buildup = calculateBuildup(leg?.ltp, leg?.prev_close, oiDelta)
 
-  // Bar styles
-  const ceBarClass =
-    barStyle === 'gradient'
-      ? 'bg-gradient-to-r from-green-500/25 to-transparent'
-      : 'bg-green-500/20'
-  const peBarClass =
-    barStyle === 'gradient' ? 'bg-gradient-to-l from-red-500/25 to-transparent' : 'bg-red-500/20'
+  const maxSideOi = side === 'ce' ? extremes.maxCeOi : extremes.maxPeOi
+  const maxSideVol = side === 'ce' ? extremes.maxCeVol : extremes.maxPeVol
+  const isMaxOi = (leg?.oi ?? 0) > 0 && (leg?.oi ?? 0) >= maxSideOi * 0.999
 
-  // Use tabular-nums for consistent number widths to prevent layout shifts
-  const numClass = 'font-mono tabular-nums text-xs'
+  const barValue = barDataSource === 'oi' ? leg?.oi : leg?.volume
+  const barPercent = barValue ? Math.min((barValue / maxBarValue) * 100, 100) : 0
+  const rowBarClass =
+    side === 'ce'
+      ? barStyle === 'gradient'
+        ? 'bg-gradient-to-r from-emerald-500/10 to-transparent'
+        : 'bg-emerald-500/10'
+      : barStyle === 'gradient'
+        ? 'bg-gradient-to-l from-rose-500/10 to-transparent'
+        : 'bg-rose-500/10'
 
-  const getCeColumnValue = (key: ColumnKey) => {
-    switch (key) {
-      case 'ce_oi':
-        return <span className={numClass}>{formatInLakhs(ce?.oi)}</span>
-      case 'ce_volume':
-        return <span className={numClass}>{formatInLakhs(ce?.volume)}</span>
-      case 'ce_bid_qty':
-        return <span className={numClass}>{ce?.bid_qty ?? 0}</span>
-      case 'ce_bid':
-        return <span className={cn(numClass, 'text-red-500')}>{formatPrice(ce?.bid)}</span>
-      case 'ce_ltp':
-        return (
-          <span className={cn(numClass, 'font-semibold', ceFlashClass)}>
-            {formatPrice(ce?.ltp)}
-          </span>
-        )
-      case 'ce_ask':
-        return <span className={cn(numClass, 'text-green-500')}>{formatPrice(ce?.ask)}</span>
-      case 'ce_ask_qty':
-        return <span className={numClass}>{ce?.ask_qty ?? 0}</span>
-      case 'ce_spread':
-        return <span className={cn(numClass, ceSpreadClass)}>{formatPrice(ceSpread)}</span>
-      case 'ce_iv':
-        return (
-          <span className={cn(numClass, 'font-semibold', greekMutedClass(ce?.implied_volatility))}>
-            {formatGreek(ce?.implied_volatility, 2)}
-          </span>
-        )
-      case 'ce_delta':
-        return (
-          <span className={cn(numClass, greekMutedClass(ce?.delta))}>
-            {formatGreek(ce?.delta, 4)}
-          </span>
-        )
-      case 'ce_gamma':
-        return (
-          <span className={cn(numClass, greekMutedClass(ce?.gamma))}>
-            {formatGreek(ce?.gamma, 4)}
-          </span>
-        )
-      case 'ce_theta':
-        return (
-          <span className={cn(numClass, greekMutedClass(ce?.theta))}>
-            {formatGreek(ce?.theta, 2)}
-          </span>
-        )
-      case 'ce_vega':
-        return (
-          <span className={cn(numClass, greekMutedClass(ce?.vega))}>
-            {formatGreek(ce?.vega, 2)}
-          </span>
-        )
-      default:
-        return null
-    }
+  const numClass = 'font-mono tabular-nums text-xs leading-tight'
+
+  const renderBuildup = (code: ReturnType<typeof calculateBuildup>) => {
+    if (!code) return <span className={cn(numClass, 'text-muted-foreground/50')}>-</span>
+    const bullish = code === 'LB' || code === 'SC'
+    return (
+      <span
+        className={cn(numClass, 'font-semibold', bullish ? 'text-emerald-400' : 'text-rose-400')}
+      >
+        {bullish ? '↑' : '↓'} {code}
+      </span>
+    )
   }
 
-  const getPeColumnValue = (key: ColumnKey) => {
-    switch (key) {
-      case 'pe_oi':
-        return <span className={numClass}>{formatInLakhs(pe?.oi)}</span>
-      case 'pe_volume':
-        return <span className={numClass}>{formatInLakhs(pe?.volume)}</span>
-      case 'pe_bid_qty':
-        return <span className={numClass}>{pe?.bid_qty ?? 0}</span>
-      case 'pe_bid':
-        return <span className={cn(numClass, 'text-red-500')}>{formatPrice(pe?.bid)}</span>
-      case 'pe_ltp':
+  const renderCellBar = (pct: number, tone: 'green' | 'red' | 'amber') => {
+    if (pct <= 0) return null
+    const color =
+      tone === 'green'
+        ? 'bg-emerald-500/20'
+        : tone === 'amber'
+          ? 'bg-amber-500/20'
+          : 'bg-rose-500/20'
+    return (
+      <div
+        className={cn(
+          'absolute top-0.5 bottom-0.5 pointer-events-none rounded-sm transition-all duration-300',
+          side === 'ce' ? 'right-0' : 'left-0',
+          color
+        )}
+        style={{ width: `${Math.min(pct, 100)}%` }}
+      />
+    )
+  }
+
+  const renderValue = (key: ColumnKey) => {
+    const metric = key.slice(3)
+    switch (metric) {
+      case 'oi': {
+        const pct = leg?.oi ? (leg.oi / maxSideOi) * 100 : 0
         return (
-          <span className={cn(numClass, 'font-semibold', peFlashClass)}>
-            {formatPrice(pe?.ltp)}
+          <div className="relative w-full">
+            {renderCellBar(pct, side === 'ce' ? 'green' : 'red')}
+            <span
+              className={cn(
+                numClass,
+                'relative z-10 inline-block',
+                isMaxOi &&
+                  (side === 'ce'
+                    ? 'bg-emerald-500/25 border border-emerald-500/50 text-emerald-300 font-semibold px-1.5 py-0.5 rounded'
+                    : 'bg-rose-500/25 border border-rose-500/50 text-rose-300 font-semibold px-1.5 py-0.5 rounded')
+              )}
+            >
+              {formatIndianCompact(leg?.oi)}
+            </span>
+          </div>
+        )
+      }
+      case 'volume': {
+        const pct = leg?.volume ? (leg.volume / maxSideVol) * 100 : 0
+        return (
+          <div className="relative w-full">
+            {renderCellBar(pct, side === 'ce' ? 'green' : 'red')}
+            <span className={cn(numClass, 'relative z-10')}>{formatIndianCompact(leg?.volume)}</span>
+          </div>
+        )
+      }
+      case 'bid_qty':
+        return <span className={numClass}>{leg?.bid_qty ?? 0}</span>
+      case 'bid':
+        return <span className={cn(numClass, 'text-rose-400')}>{formatPrice(leg?.bid)}</span>
+      case 'ltp':
+        return (
+          <div
+            className={cn(
+              'flex flex-col leading-tight',
+              side === 'ce' ? 'items-end' : 'items-start'
+            )}
+          >
+            <span className={cn(numClass, 'font-semibold', flashClass)}>
+              {formatPrice(leg?.ltp)}
+            </span>
+            {pctChg !== null && (
+              <span
+                className={cn(
+                  'font-mono tabular-nums text-[10px]',
+                  pctChg >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                )}
+              >
+                {pctChg >= 0 ? '+' : ''}
+                {pctChg.toFixed(2)}%
+              </span>
+            )}
+          </div>
+        )
+      case 'ask':
+        return <span className={cn(numClass, 'text-emerald-400')}>{formatPrice(leg?.ask)}</span>
+      case 'ask_qty':
+        return <span className={numClass}>{leg?.ask_qty ?? 0}</span>
+      case 'spread':
+        return <span className={cn(numClass, spreadClass)}>{formatPrice(spread)}</span>
+      case 'iv':
+        return (
+          <span
+            className={cn(numClass, 'font-semibold', greekMutedClass(leg?.implied_volatility))}
+          >
+            {formatGreek(leg?.implied_volatility, 2)}
           </span>
         )
-      case 'pe_ask':
-        return <span className={cn(numClass, 'text-green-500')}>{formatPrice(pe?.ask)}</span>
-      case 'pe_ask_qty':
-        return <span className={numClass}>{pe?.ask_qty ?? 0}</span>
-      case 'pe_spread':
-        return <span className={cn(numClass, peSpreadClass)}>{formatPrice(peSpread)}</span>
-      case 'pe_iv':
+      case 'delta':
         return (
-          <span className={cn(numClass, 'font-semibold', greekMutedClass(pe?.implied_volatility))}>
-            {formatGreek(pe?.implied_volatility, 2)}
+          <span className={cn(numClass, greekMutedClass(leg?.delta))}>
+            {formatGreek(leg?.delta, 4)}
           </span>
         )
-      case 'pe_delta':
+      case 'gamma':
         return (
-          <span className={cn(numClass, greekMutedClass(pe?.delta))}>
-            {formatGreek(pe?.delta, 4)}
+          <span className={cn(numClass, greekMutedClass(leg?.gamma))}>
+            {formatGreek(leg?.gamma, 4)}
           </span>
         )
-      case 'pe_gamma':
+      case 'theta':
         return (
-          <span className={cn(numClass, greekMutedClass(pe?.gamma))}>
-            {formatGreek(pe?.gamma, 4)}
+          <span className={cn(numClass, greekMutedClass(leg?.theta))}>
+            {formatGreek(leg?.theta, 2)}
           </span>
         )
-      case 'pe_theta':
+      case 'vega':
         return (
-          <span className={cn(numClass, greekMutedClass(pe?.theta))}>
-            {formatGreek(pe?.theta, 2)}
+          <span className={cn(numClass, greekMutedClass(leg?.vega))}>
+            {formatGreek(leg?.vega, 2)}
           </span>
         )
-      case 'pe_vega':
+      case 'open':
+        return <span className={numClass}>{formatPrice(leg?.open)}</span>
+      case 'high':
+        return <span className={numClass}>{formatPrice(leg?.high)}</span>
+      case 'low':
+        return <span className={numClass}>{formatPrice(leg?.low)}</span>
+      case 'prev_close':
+        return <span className={numClass}>{formatPrice(leg?.prev_close)}</span>
+      case 'int_value':
+        return <span className={numClass}>{formatGreek(intSpot, 2)}</span>
+      case 'time_value':
+        return <span className={numClass}>{formatGreek(timeSpot, 2)}</span>
+      case 'int_value_fut':
+        return <span className={numClass}>{formatGreek(intFut, 2)}</span>
+      case 'time_value_fut':
+        return <span className={numClass}>{formatGreek(timeFut, 2)}</span>
+      case 'itm_prob': {
+        const p = calculateItmProb(leg?.delta)
         return (
-          <span className={cn(numClass, greekMutedClass(pe?.vega))}>
-            {formatGreek(pe?.vega, 2)}
+          <span className={cn(numClass, greekMutedClass(p))}>
+            {p === null ? '-' : `${p.toFixed(2)}%`}
           </span>
         )
+      }
+      case 'pop': {
+        const p = calculatePop(leg?.delta)
+        return (
+          <span className={cn(numClass, greekMutedClass(p))}>
+            {p === null ? '-' : `${p.toFixed(2)}%`}
+          </span>
+        )
+      }
+      case 'breakeven': {
+        const be = calculateBreakeven(side, strike.strike, leg?.ltp)
+        return <span className={cn(numClass, greekMutedClass(be))}>{formatGreek(be, 2)}</span>
+      }
+      case 'analysis':
+        return renderBuildup(buildup)
+      case 'gex': {
+        const pct = gex !== null ? (Math.abs(gex) / extremes.maxAbsGex) * 100 : 0
+        const tone = side === 'pe' ? 'green' : gex !== null && gex >= 0 ? 'amber' : 'red'
+        return (
+          <div className="relative w-full">
+            {renderCellBar(pct, tone)}
+            <span className={cn(numClass, 'relative z-10', greekMutedClass(gex))}>
+              {formatExposureCr(gex)}
+            </span>
+          </div>
+        )
+      }
+      case 'dex': {
+        const pct = dex !== null ? (Math.abs(dex) / extremes.maxAbsDex) * 100 : 0
+        return (
+          <div className="relative w-full">
+            {renderCellBar(pct, side === 'ce' ? 'amber' : 'green')}
+            <span className={cn(numClass, 'relative z-10', greekMutedClass(dex))}>
+              {formatExposureCr(dex)}
+            </span>
+          </div>
+        )
+      }
       default:
         return null
     }
   }
 
   return (
-    <TableRow
+    <div
+      onMouseEnter={() => onHoverStrike(strike.strike)}
+      onMouseLeave={() => onHoverStrike(null)}
       className={cn(
-        'hover:bg-muted/50 relative group'
-        // No background for ATM and ITM, only OTM gets background
-        // CE OTM = strikes above ATM
-        // PE OTM = strikes below ATM (which is CE ITM)
+        'relative flex items-center h-11 border-b border-border/50 transition-colors',
+        isATM
+          ? 'bg-amber-500/15 border-y border-amber-400/40'
+          : isITM
+            ? side === 'ce'
+              ? 'bg-emerald-500/[0.11]'
+              : 'bg-rose-500/[0.11]'
+            : 'bg-background/20',
+        isHovered && 'bg-muted/40'
       )}
       data-strike={strike.strike}
       data-label={label}
     >
-      {/* CE cells */}
-      {visibleCeColumns.length > 0 && (
-        <TableCell
+      <div
+        className={cn(
+          'absolute top-0 bottom-0 pointer-events-none z-0 transition-all duration-300',
+          side === 'ce' ? 'left-0' : 'right-0',
+          rowBarClass
+        )}
+        style={{ width: `${barPercent}%` }}
+      />
+      {leg && (
+        <div
           className={cn(
-            'p-0 relative',
-            // OTM Call options get background (strikes above ATM)
-            isCeOTM && !isATM && 'bg-amber-500/5'
+            'absolute inset-0 z-20 pointer-events-none flex items-center',
+            side === 'ce' ? 'justify-end' : 'justify-start'
           )}
         >
-          {/* CE bar - spans the entire CE section */}
           <div
             className={cn(
-              'absolute left-0 top-0 bottom-0 pointer-events-none z-0 transition-all duration-300',
-              ceBarClass
+              'sticky flex gap-0.5 transition-opacity pointer-events-auto',
+              side === 'ce' ? 'right-1' : 'left-1',
+              isHovered ? 'opacity-100' : 'opacity-0 pointer-events-none'
             )}
-            style={{ width: `${ceBarPercent}%` }}
-          />
-          {/* CE Buy/Sell buttons - appear on hover (positioned near strike) */}
-          {ce && (
-            <div
-              className={cn(
-                'absolute right-1 top-1/2 -translate-y-1/2 z-20',
-                'flex gap-0.5',
-                'opacity-0 group-hover:opacity-100 transition-opacity'
-              )}
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onPlaceOrder({
+                  symbol: leg.symbol,
+                  exchange: optionExchange,
+                  action: 'BUY',
+                  lotSize: leg.lotsize ?? 1,
+                  tickSize: leg.tick_size ?? 0.05,
+                })
+              }}
+              className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-600 text-white hover:bg-emerald-500 shadow"
             >
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onPlaceOrder({
-                    symbol: ce.symbol,
-                    exchange: optionExchange,
-                    action: 'BUY',
-                    lotSize: ce.lotsize ?? 1,
-                    tickSize: ce.tick_size ?? 0.05,
-                  })
-                }}
-                className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-green-600 text-white hover:bg-green-700"
-              >
-                B
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onPlaceOrder({
-                    symbol: ce.symbol,
-                    exchange: optionExchange,
-                    action: 'SELL',
-                    lotSize: ce.lotsize ?? 1,
-                    tickSize: ce.tick_size ?? 0.05,
-                  })
-                }}
-                className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-600 text-white hover:bg-amber-700"
-              >
-                S
-              </button>
-            </div>
-          )}
-          <div className="relative z-10 flex">
-            {visibleCeColumns.map((key) => {
-              const colDef = COLUMN_DEFINITIONS.find((c) => c.key === key)
-              return (
-                <div
-                  key={key}
-                  className={cn(
-                    'flex-1 px-2 py-1.5 min-w-0',
-                    colDef?.align === 'right' && 'text-right',
-                    colDef?.align === 'center' && 'text-center',
-                    colDef?.align === 'left' && 'text-left'
-                  )}
-                >
-                  {getCeColumnValue(key)}
-                </div>
-              )
-            })}
+              B
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onPlaceOrder({
+                  symbol: leg.symbol,
+                  exchange: optionExchange,
+                  action: 'SELL',
+                  lotSize: leg.lotsize ?? 1,
+                  tickSize: leg.tick_size ?? 0.05,
+                })
+              }}
+              className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-rose-600 text-white hover:bg-rose-500 shadow"
+            >
+              S
+            </button>
           </div>
-        </TableCell>
+        </div>
       )}
-
-      {/* Strike cell - center column */}
-      <TableCell
+      <div
         className={cn(
-          'text-center font-bold px-2 py-1.5 text-sm w-20 min-w-20',
-          isATM ? 'bg-primary/15' : 'bg-muted/30'
+          'relative z-10 flex items-center w-full',
+          side === 'ce' ? 'justify-end' : 'justify-start'
         )}
       >
-        {strike.strike}
-      </TableCell>
-
-      {/* PE cells */}
-      {visiblePeColumns.length > 0 && (
-        <TableCell
-          className={cn(
-            'p-0 relative',
-            // OTM Put options get background (strikes below ATM, which is ITM for CE)
-            isPeOTM && !isATM && 'bg-amber-500/5'
-          )}
-        >
-          {/* PE bar - spans the entire PE section from right */}
+        {visibleColumns.map((key) => (
           <div
+            key={key}
             className={cn(
-              'absolute right-0 top-0 bottom-0 pointer-events-none z-0 transition-all duration-300',
-              peBarClass
+              COL_WIDTH_CLASS,
+              side === 'ce' ? 'text-right' : 'text-left'
             )}
-            style={{ width: `${peBarPercent}%` }}
-          />
-          {/* PE Buy/Sell buttons - appear on hover (positioned near strike) */}
-          {pe && (
-            <div
-              className={cn(
-                'absolute left-1 top-1/2 -translate-y-1/2 z-20',
-                'flex gap-0.5',
-                'opacity-0 group-hover:opacity-100 transition-opacity'
-              )}
-            >
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onPlaceOrder({
-                    symbol: pe.symbol,
-                    exchange: optionExchange,
-                    action: 'BUY',
-                    lotSize: pe.lotsize ?? 1,
-                    tickSize: pe.tick_size ?? 0.05,
-                  })
-                }}
-                className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-green-600 text-white hover:bg-green-700"
-              >
-                B
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onPlaceOrder({
-                    symbol: pe.symbol,
-                    exchange: optionExchange,
-                    action: 'SELL',
-                    lotSize: pe.lotsize ?? 1,
-                    tickSize: pe.tick_size ?? 0.05,
-                  })
-                }}
-                className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-600 text-white hover:bg-amber-700"
-              >
-                S
-              </button>
-            </div>
-          )}
-          <div className="relative z-10 flex">
-            {visiblePeColumns.map((key) => {
-              const colDef = COLUMN_DEFINITIONS.find((c) => c.key === key)
-              return (
-                <div
-                  key={key}
-                  className={cn(
-                    'flex-1 px-2 py-1.5 min-w-0',
-                    colDef?.align === 'right' && 'text-right',
-                    colDef?.align === 'center' && 'text-center',
-                    colDef?.align === 'left' && 'text-left'
-                  )}
-                >
-                  {getPeColumnValue(key)}
-                </div>
-              )
-            })}
+          >
+            {renderValue(key)}
           </div>
-        </TableCell>
-      )}
-    </TableRow>
+        ))}
+      </div>
+    </div>
   )
 })
 
@@ -571,6 +631,19 @@ export default function OptionChain() {
   const [underlyingOpen, setUnderlyingOpen] = useState(false)
   const [selectedExpiry, setSelectedExpiry] = useState('')
   const [expiries, setExpiries] = useState<string[]>([])
+  const [lotMultiplier, setLotMultiplier] = useState(1)
+  const [syncScroll, setSyncScroll] = useState(true)
+  const [hoveredStrike, setHoveredStrike] = useState<number | null>(null)
+  const ceHeaderScrollRef = useRef<HTMLDivElement>(null)
+  const peHeaderScrollRef = useRef<HTMLDivElement>(null)
+  const ceScrollRef = useRef<HTMLDivElement>(null)
+  const peScrollRef = useRef<HTMLDivElement>(null)
+  const ceBottomScrollRef = useRef<HTMLDivElement>(null)
+  const peBottomScrollRef = useRef<HTMLDivElement>(null)
+  const scrollDriverRef = useRef<'ce' | 'pe' | null>(null)
+  const scrollDriverTimerRef = useRef<number | null>(null)
+  // Session baseline OI per symbol for live buildup classification (LB/SB/SC/LU)
+  const baselineOiRef = useRef<Map<string, number>>(new Map())
   // Use ref for previous data to avoid causing re-renders and enable proper flash animation
   const previousDataRef = useRef<Map<number, OptionStrike>>(new Map())
   const [orderDialog, setOrderDialog] = useState<{
@@ -672,10 +745,23 @@ export default function OptionChain() {
     }
   }, [selectedUnderlying, selectedExchange])
 
-  // Update previous data ref after render (for flash animation)
-  // Using useEffect to update AFTER the current data is rendered
+  // Reset session baseline OI when underlying or expiry changes
+  useEffect(() => {
+    baselineOiRef.current.clear()
+  }, [selectedUnderlying, selectedExpiry, selectedExchange])
+
+  // Record initial OI per symbol for buildup analysis and update previous data ref for flash animation
   useEffect(() => {
     if (data?.chain) {
+      data.chain.forEach((strike) => {
+        if (strike.ce?.symbol && !baselineOiRef.current.has(strike.ce.symbol)) {
+          baselineOiRef.current.set(strike.ce.symbol, strike.ce.oi ?? 0)
+        }
+        if (strike.pe?.symbol && !baselineOiRef.current.has(strike.pe.symbol)) {
+          baselineOiRef.current.set(strike.pe.symbol, strike.pe.oi ?? 0)
+        }
+      })
+
       // Schedule the ref update for after render so the current render uses old previous data
       const timeoutId = setTimeout(() => {
         const newMap = new Map<number, OptionStrike>()
@@ -729,17 +815,21 @@ export default function OptionChain() {
     refetch()
   }
 
-  const handlePlaceOrder = useCallback((params: PlaceOrderParams) => {
-    setOrderDialog({
-      open: true,
-      symbol: params.symbol,
-      exchange: params.exchange,
-      action: params.action,
-      quantity: params.lotSize,
-      lotSize: params.lotSize,
-      tickSize: params.tickSize,
-    })
-  }, [])
+  const handlePlaceOrder = useCallback(
+    (params: PlaceOrderParams) => {
+      const lots = Math.max(1, lotMultiplier)
+      setOrderDialog({
+        open: true,
+        symbol: params.symbol,
+        exchange: params.exchange,
+        action: params.action,
+        quantity: params.lotSize * lots,
+        lotSize: params.lotSize,
+        tickSize: params.tickSize,
+      })
+    },
+    [lotMultiplier]
+  )
 
   // Memoized callback for dialog close to prevent re-renders
   const handleOrderDialogClose = useCallback((open: boolean) => {
@@ -747,6 +837,8 @@ export default function OptionChain() {
   }, [])
 
   const pcr = useMemo(() => (data?.chain ? calculatePCR(data.chain) : 0), [data?.chain])
+  const maxPain = useMemo(() => (data?.chain ? calculateMaxPain(data.chain) : null), [data?.chain])
+  const dteDays = useMemo(() => calculateDteDays(data?.expiry_ts), [data?.expiry_ts])
   const totals = useMemo(
     () =>
       data?.chain ? calculateTotals(data.chain) : { ceVolume: 0, peVolume: 0, ceOi: 0, peOi: 0 },
@@ -756,6 +848,73 @@ export default function OptionChain() {
     () => (data?.chain ? getMaxValue(data.chain, barDataSource) : 1),
     [data?.chain, barDataSource]
   )
+  const extremes = useMemo(
+    () =>
+      data?.chain
+        ? getChainExtremes(data.chain, data.underlying_ltp || 0)
+        : {
+            maxCeOi: 1,
+            maxPeOi: 1,
+            maxCeVol: 1,
+            maxPeVol: 1,
+            maxAbsGex: 1,
+            maxAbsDex: 1,
+          },
+    [data?.chain, data?.underlying_ltp]
+  )
+
+  const atmIv = useMemo(() => {
+    if (!data?.chain || !data.atm_strike) return null
+    const atmRow = data.chain.find((r) => r.strike === data.atm_strike)
+    const ceIv = atmRow?.ce?.implied_volatility
+    const peIv = atmRow?.pe?.implied_volatility
+    if (ceIv !== undefined && peIv !== undefined) return (ceIv + peIv) / 2
+    return ceIv ?? peIv ?? null
+  }, [data?.chain, data?.atm_strike])
+
+  const spotChange = useMemo(() => {
+    if (!data) return null
+    const diff = data.underlying_ltp - data.underlying_prev_close
+    const pct = calculatePctChange(data.underlying_ltp, data.underlying_prev_close)
+    return { diff, pct }
+  }, [data])
+
+  const showBidAsk = useMemo(
+    () =>
+      visibleColumns.includes('ce_bid') ||
+      visibleColumns.includes('ce_ask') ||
+      visibleColumns.includes('pe_bid') ||
+      visibleColumns.includes('pe_ask'),
+    [visibleColumns]
+  )
+
+  const handleToggleBidAsk = useCallback(() => {
+    const keys: ColumnKey[] = ['ce_bid', 'pe_bid', 'ce_ask', 'pe_ask']
+    const anyVisible = keys.some((k) => visibleColumns.includes(k))
+    if (anyVisible) {
+      if (visibleColumns.includes('ce_bid') || visibleColumns.includes('pe_bid')) {
+        toggleColumn(['ce_bid', 'pe_bid'])
+      }
+      if (visibleColumns.includes('ce_ask') || visibleColumns.includes('pe_ask')) {
+        toggleColumn(['ce_ask', 'pe_ask'])
+      }
+    } else {
+      toggleColumn(['ce_bid', 'pe_bid'])
+      toggleColumn(['ce_ask', 'pe_ask'])
+    }
+  }, [visibleColumns, toggleColumn])
+
+  const currentExpiryIdx = expiries.indexOf(selectedExpiry)
+  const handlePrevExpiry = () => {
+    if (currentExpiryIdx > 0) setSelectedExpiry(expiries[currentExpiryIdx - 1])
+  }
+  const handleNextExpiry = () => {
+    if (currentExpiryIdx >= 0 && currentExpiryIdx < expiries.length - 1) {
+      setSelectedExpiry(expiries[currentExpiryIdx + 1])
+    }
+  }
+
+  const quickUnderlyings = useMemo(() => underlyings.slice(0, 5), [underlyings])
 
   // Get ordered visible columns for each side
   const visibleCeColumns = useMemo(() => {
@@ -771,6 +930,81 @@ export default function OptionChain() {
       return col?.side === 'pe' && visibleColumns.includes(key)
     })
   }, [columnOrder, visibleColumns])
+
+  // Align horizontal scrollbars to the pinned center Strike column on load / mode change
+  useEffect(() => {
+    const ceEl = ceScrollRef.current
+    const peEl = peScrollRef.current
+    if (ceEl) {
+      const target = Math.max(0, ceEl.scrollWidth - ceEl.clientWidth)
+      ceEl.scrollLeft = target
+      if (ceHeaderScrollRef.current) ceHeaderScrollRef.current.scrollLeft = target
+      if (ceBottomScrollRef.current) ceBottomScrollRef.current.scrollLeft = target
+    }
+    if (peEl) {
+      peEl.scrollLeft = 0
+      if (peHeaderScrollRef.current) peHeaderScrollRef.current.scrollLeft = 0
+      if (peBottomScrollRef.current) peBottomScrollRef.current.scrollLeft = 0
+    }
+  }, [viewMode, visibleCeColumns.length, visiblePeColumns.length, !!data])
+
+  const markScrollDriver = useCallback((side: 'ce' | 'pe') => {
+    scrollDriverRef.current = side
+    if (scrollDriverTimerRef.current !== null) {
+      window.clearTimeout(scrollDriverTimerRef.current)
+    }
+    scrollDriverTimerRef.current = window.setTimeout(() => {
+      scrollDriverRef.current = null
+      scrollDriverTimerRef.current = null
+    }, 150)
+  }, [])
+
+  const handleCeBottomScroll = useCallback(() => {
+    const bot = ceBottomScrollRef.current
+    if (!bot) return
+    const sl = bot.scrollLeft
+    if (ceScrollRef.current) ceScrollRef.current.scrollLeft = sl
+    if (ceHeaderScrollRef.current) ceHeaderScrollRef.current.scrollLeft = sl
+
+    if (!syncScroll || scrollDriverRef.current === 'pe') return
+    markScrollDriver('ce')
+
+    const peBot = peBottomScrollRef.current
+    const peEl = peScrollRef.current
+    const peRef = peEl ?? peBot
+    if (!peRef) return
+    const maxCe = Math.max(0, bot.scrollWidth - bot.clientWidth)
+    const maxPe = Math.max(0, peRef.scrollWidth - peRef.clientWidth)
+    const targetPe = Math.min(maxPe, Math.max(0, maxCe - sl))
+    if (peBot && Math.abs(peBot.scrollLeft - targetPe) >= 1.5) {
+      peBot.scrollLeft = targetPe
+    }
+    if (peEl) peEl.scrollLeft = targetPe
+    if (peHeaderScrollRef.current) peHeaderScrollRef.current.scrollLeft = targetPe
+  }, [syncScroll, markScrollDriver])
+
+  const handlePeBottomScroll = useCallback(() => {
+    const bot = peBottomScrollRef.current
+    if (!bot) return
+    const sl = bot.scrollLeft
+    if (peScrollRef.current) peScrollRef.current.scrollLeft = sl
+    if (peHeaderScrollRef.current) peHeaderScrollRef.current.scrollLeft = sl
+
+    if (!syncScroll || scrollDriverRef.current === 'ce') return
+    markScrollDriver('pe')
+
+    const ceBot = ceBottomScrollRef.current
+    const ceEl = ceScrollRef.current
+    const ceRef = ceEl ?? ceBot
+    if (!ceRef) return
+    const maxCe = Math.max(0, ceRef.scrollWidth - ceRef.clientWidth)
+    const targetCe = Math.max(0, maxCe - sl)
+    if (ceBot && Math.abs(ceBot.scrollLeft - targetCe) >= 1.5) {
+      ceBot.scrollLeft = targetCe
+    }
+    if (ceEl) ceEl.scrollLeft = targetCe
+    if (ceHeaderScrollRef.current) ceHeaderScrollRef.current.scrollLeft = targetCe
+  }, [syncScroll, markScrollDriver])
 
   if (error) {
     return (
@@ -792,16 +1026,18 @@ export default function OptionChain() {
   }
 
   return (
-    <div className="py-6 space-y-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div className="flex items-center gap-2">
-          <TrendingUp className="h-6 w-6" />
-          <h1 className="text-3xl font-bold">Option Chain</h1>
-        </div>
-        <div className="flex flex-wrap gap-2">
+    <div className="py-2 space-y-1.5">
+      {/* Row 1: Compact Pro Terminal Header Strip */}
+      <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-2 bg-card/60 border border-border/60 rounded-lg px-2.5 py-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <TrendingUp className="h-4 w-4 text-primary" />
+            <h1 className="text-sm font-bold tracking-tight">Option Chain</h1>
+          </div>
+
           <Select value={selectedExchange} onValueChange={handleExchangeChange}>
-            <SelectTrigger className="w-24">
-              <SelectValue placeholder="Exchange" />
+            <SelectTrigger className="w-20 h-8 text-xs">
+              <SelectValue placeholder="Exch" />
             </SelectTrigger>
             <SelectContent>
               {fnoExchanges.map((ex) => (
@@ -811,16 +1047,17 @@ export default function OptionChain() {
               ))}
             </SelectContent>
           </Select>
+
           <Popover open={underlyingOpen} onOpenChange={setUnderlyingOpen}>
             <PopoverTrigger asChild>
               <Button
                 variant="outline"
                 role="combobox"
                 aria-expanded={underlyingOpen}
-                className="w-36 justify-between"
+                className="w-32 h-8 text-xs justify-between font-semibold"
               >
-                {selectedUnderlying || 'Select Underlying'}
-                <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                {selectedUnderlying || 'Underlying'}
+                <ChevronsUpDown className="ml-1 h-3.5 w-3.5 shrink-0 opacity-50" />
               </Button>
             </PopoverTrigger>
             <PopoverContent className="w-48 p-0" align="start">
@@ -849,35 +1086,101 @@ export default function OptionChain() {
               </Command>
             </PopoverContent>
           </Popover>
-          <Select
-            value={selectedExpiry}
-            onValueChange={setSelectedExpiry}
-            disabled={expiries.length === 0}
+
+          {data && (
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <div className="flex items-baseline gap-1.5 bg-muted/40 border border-border/60 rounded px-2.5 py-1">
+                <span className="text-muted-foreground font-medium">Spot</span>
+                <span className="font-mono font-bold text-sm text-foreground">
+                  {formatPrice(data.underlying_ltp)}
+                </span>
+                {spotChange && (
+                  <span
+                    className={cn(
+                      'font-mono text-[11px]',
+                      spotChange.diff >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    )}
+                  >
+                    {spotChange.diff >= 0 ? '+' : ''}
+                    {spotChange.diff.toFixed(2)}
+                    {spotChange.pct !== null
+                      ? ` (${spotChange.pct >= 0 ? '+' : ''}${spotChange.pct.toFixed(2)}%)`
+                      : ''}
+                  </span>
+                )}
+              </div>
+
+              {data.forward_price && data.forward_price > 0 && (
+                <div className="flex items-baseline gap-1.5 bg-muted/40 border border-border/60 rounded px-2 py-1">
+                  <span className="text-muted-foreground">Fut</span>
+                  <span className="font-mono font-semibold text-foreground">
+                    {formatPrice(data.forward_price)}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2.5 text-xs">
+                <div className="flex items-center gap-1">
+                  <span className="text-muted-foreground">PCR</span>
+                  <span
+                    className={cn(
+                      'font-mono font-bold',
+                      pcr >= 1 ? 'text-emerald-400' : 'text-amber-400'
+                    )}
+                  >
+                    {pcr.toFixed(2)}
+                  </span>
+                </div>
+                {maxPain !== null && (
+                  <div className="flex items-center gap-1">
+                    <span className="text-muted-foreground">Max Pain</span>
+                    <span className="font-mono font-bold text-foreground">{maxPain}</span>
+                  </div>
+                )}
+                {atmIv !== null && (
+                  <div className="flex items-center gap-1">
+                    <span className="text-muted-foreground">ATM IV</span>
+                    <span className="font-mono font-bold text-sky-400">{atmIv.toFixed(2)}%</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 bg-muted/30 border border-border/60 rounded-md px-2 h-8">
+            <span className="text-[11px] text-muted-foreground">Qty</span>
+            <Input
+              type="number"
+              min={1}
+              max={999}
+              value={lotMultiplier}
+              onChange={(e) => setLotMultiplier(Math.max(1, Number(e.target.value) || 1))}
+              className="w-12 h-6 px-1 text-center font-mono text-xs border-0 bg-transparent focus-visible:ring-0"
+              aria-label="Lot multiplier"
+            />
+          </div>
+          <Button
+            type="button"
+            variant={syncScroll ? 'secondary' : 'outline'}
+            size="sm"
+            onClick={() => setSyncScroll((v) => !v)}
+            className="h-8 px-2.5 text-xs"
+            title="Toggle synchronized CALLS & PUTS horizontal scrolling"
           >
-            <SelectTrigger className="w-36">
-              <SelectValue placeholder="Select Expiry" />
-            </SelectTrigger>
-            <SelectContent>
-              {expiries.map((exp) => (
-                <SelectItem key={exp} value={exp}>
-                  {exp}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={String(strikeCount)} onValueChange={(v) => setStrikeCount(Number(v))}>
-            <SelectTrigger className="w-36">
-              <SelectValue placeholder="Strike Count" />
-            </SelectTrigger>
-            <SelectContent>
-              {STRIKE_COUNTS.map((sc) => (
-                <SelectItem key={sc.value} value={String(sc.value)}>
-                  {sc.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <ViewModeToggle viewMode={viewMode} onViewModeChange={setViewMode} />
+            Sync Scroll
+          </Button>
+          <Button
+            type="button"
+            variant={showBidAsk ? 'secondary' : 'outline'}
+            size="sm"
+            onClick={handleToggleBidAsk}
+            className="h-8 px-2.5 text-xs"
+            title="Toggle Bid/Ask columns"
+          >
+            Bid/Ask
+          </Button>
           <BarSettingsDropdown
             barDataSource={barDataSource}
             barStyle={barStyle}
@@ -894,162 +1197,425 @@ export default function OptionChain() {
             visibleColumns={visibleColumns}
             onReorderColumns={reorderColumns}
           />
-          <Button onClick={handleRefresh} disabled={!selectedExpiry || isLoading}>
-            <RefreshCw className={`h-4 w-4 mr-2 ${isLoading ? 'animate-spin' : ''}`} />
+          <Button
+            size="sm"
+            onClick={handleRefresh}
+            disabled={!selectedExpiry || isLoading}
+            className="h-8"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${isLoading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
         </div>
       </div>
 
+      {/* Row 2: Expiry Navigation, Quick Underlying Pills & View Mode Tabs */}
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-2 px-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="h-8 w-7"
+              onClick={handlePrevExpiry}
+              disabled={currentExpiryIdx <= 0}
+              aria-label="Previous expiry"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </Button>
+            <Select
+              value={selectedExpiry}
+              onValueChange={setSelectedExpiry}
+              disabled={expiries.length === 0}
+            >
+              <SelectTrigger className="w-32 h-8 text-xs font-medium">
+                <SelectValue placeholder="Expiry" />
+              </SelectTrigger>
+              <SelectContent>
+                {expiries.map((exp) => (
+                  <SelectItem key={exp} value={exp}>
+                    {exp}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="h-8 w-7"
+              onClick={handleNextExpiry}
+              disabled={currentExpiryIdx < 0 || currentExpiryIdx >= expiries.length - 1}
+              aria-label="Next expiry"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+
+          {dteDays !== null && (
+            <Badge variant="secondary" className="font-mono text-[11px] h-7 px-2">
+              {dteDays}D
+            </Badge>
+          )}
+
+          <Select value={String(strikeCount)} onValueChange={(v) => setStrikeCount(Number(v))}>
+            <SelectTrigger className="w-28 h-8 text-xs">
+              <SelectValue placeholder="Strikes" />
+            </SelectTrigger>
+            <SelectContent>
+              {STRIKE_COUNTS.map((sc) => (
+                <SelectItem key={sc.value} value={String(sc.value)}>
+                  {sc.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <div className="hidden sm:flex items-center gap-1 ml-1">
+            {quickUnderlyings.map((u) => (
+              <Button
+                key={u}
+                type="button"
+                variant={selectedUnderlying === u ? 'secondary' : 'ghost'}
+                size="sm"
+                onClick={() => handleUnderlyingChange(u)}
+                className={cn(
+                  'h-7 px-2.5 text-xs font-medium',
+                  selectedUnderlying === u && 'border border-primary/40 text-primary'
+                )}
+              >
+                {u}
+              </Button>
+            ))}
+          </div>
+        </div>
+
+        <ViewModeToggle viewMode={viewMode} onViewModeChange={setViewMode} />
+      </div>
+
       {data && (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <Card>
-              <CardContent className="p-4">
-                <div className="text-sm text-muted-foreground">{selectedUnderlying} Spot</div>
-                <div className="text-2xl font-bold text-primary">
-                  {formatPrice(data.underlying_ltp)}
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  Prev Close: {formatPrice(data.underlying_prev_close)}
-                </div>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <div className="text-sm text-muted-foreground">ATM Strike</div>
-                <div className="text-2xl font-bold">{data.atm_strike}</div>
-                <div className="text-xs text-muted-foreground">Expiry: {data.expiry_date}</div>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <div className="text-sm text-muted-foreground">PCR</div>
-                <div
-                  className={`text-2xl font-bold ${pcr > 1 ? 'text-green-500' : 'text-yellow-500'}`}
-                >
-                  {pcr.toFixed(2)}
-                </div>
-                <div className="text-xs text-muted-foreground">Put/Call Ratio</div>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <div className="text-sm text-muted-foreground">Total OI</div>
-                <div className="text-sm mt-1">
-                  <span className="text-green-500 font-mono tabular-nums">
-                    {formatInLakhs(totals.ceOi)}
-                  </span>
-                  <span className="mx-2 text-muted-foreground">|</span>
-                  <span className="text-red-500 font-mono tabular-nums">
-                    {formatInLakhs(totals.peOi)}
-                  </span>
-                </div>
-                <div className="h-2 bg-muted rounded-full overflow-hidden mt-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-card/60 border border-border/60 rounded-md px-3 py-1.5 text-xs">
+            <div className="flex items-center gap-4">
+              <div className="flex items-center gap-1.5">
+                <span className="text-muted-foreground">CE OI</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  {formatIndianCompact(totals.ceOi)}
+                </span>
+                <span className="text-muted-foreground/60">|</span>
+                <span className="text-muted-foreground">Vol</span>
+                <span className="font-mono font-medium">
+                  {formatIndianCompact(totals.ceVolume)}
+                </span>
+              </div>
+              <div className="hidden md:flex items-center gap-2">
+                <div className="w-24 h-1.5 bg-rose-500/35 rounded-full overflow-hidden">
                   <div
-                    className="h-full bg-gradient-to-r from-green-500 to-primary transition-all duration-500"
+                    className="h-full bg-emerald-500 transition-all duration-500"
                     style={{
                       width:
                         totals.ceOi + totals.peOi > 0
                           ? `${(totals.ceOi / (totals.ceOi + totals.peOi)) * 100}%`
-                          : '0%',
+                          : '50%',
                     }}
                   />
                 </div>
-                <div className="flex justify-between text-xs text-muted-foreground mt-1">
-                  <span>PCR: {pcr.toFixed(2)}</span>
-                </div>
-              </CardContent>
-            </Card>
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  PCR {pcr.toFixed(2)}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-muted-foreground">PE OI</span>
+                <span className="font-mono font-bold text-rose-400">
+                  {formatIndianCompact(totals.peOi)}
+                </span>
+                <span className="text-muted-foreground/60">|</span>
+                <span className="text-muted-foreground">Vol</span>
+                <span className="font-mono font-medium">
+                  {formatIndianCompact(totals.peVolume)}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-1">
+                <span className="text-muted-foreground">ATM</span>
+                <span className="font-mono font-bold">{data.atm_strike}</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <span className="text-muted-foreground">Max Pain</span>
+                <span className="font-mono font-bold text-amber-400">{maxPain ?? '-'}</span>
+              </div>
+            </div>
           </div>
 
-          <Card>
+          <Card className="overflow-hidden border-border/70">
             <CardContent className="p-0">
-              <div className="overflow-x-auto">
-                <Table className="w-full table-fixed">
-                  <TableHeader>
-                    {/* Section headers row */}
-                    <TableRow className="bg-muted/30 border-b-0">
-                      {visibleCeColumns.length > 0 && (
-                        <TableHead className="text-center text-green-500 font-bold text-sm border-r border-border">
-                          CALLS
-                        </TableHead>
-                      )}
-                      <TableHead className="text-center w-20 min-w-20" />
-                      {visiblePeColumns.length > 0 && (
-                        <TableHead className="text-center text-red-500 font-bold text-sm border-l border-border">
-                          PUTS
-                        </TableHead>
-                      )}
-                    </TableRow>
-                    {/* Column headers row */}
-                    <TableRow className="bg-muted/50">
-                      {visibleCeColumns.length > 0 && (
-                        <TableHead className="p-0 border-r border-border">
-                          <div className="flex">
-                            {visibleCeColumns.map((key) => {
-                              const colDef = COLUMN_DEFINITIONS.find((c) => c.key === key)
-                              return (
-                                <div
-                                  key={key}
-                                  className={cn(
-                                    'flex-1 px-2 py-2 text-xs font-medium min-w-0',
-                                    colDef?.align === 'right' && 'text-right',
-                                    colDef?.align === 'center' && 'text-center',
-                                    colDef?.align === 'left' && 'text-left'
-                                  )}
-                                >
-                                  {colDef?.label}
+              {/* Fixed Sticky Header (stays pinned while rows scroll vertically) */}
+              <div className="flex w-full items-stretch border-b border-border/70 bg-card">
+                {visibleCeColumns.length > 0 && (
+                  <div className="flex-1 min-w-0 flex flex-col">
+                    <div className="h-7 flex items-center justify-center bg-muted/30 text-emerald-400 font-bold text-xs tracking-wider border-b border-border/40">
+                      CALLS
+                    </div>
+                    <div ref={ceHeaderScrollRef} className="overflow-x-hidden">
+                      <div className="min-w-max h-9 flex items-center justify-end bg-muted/50">
+                        {visibleCeColumns.map((key) => {
+                          const colDef = COLUMN_DEFINITIONS.find((c) => c.key === key)
+                          return (
+                            <div
+                              key={key}
+                              className={cn(
+                                COL_WIDTH_CLASS,
+                                'text-[11px] font-medium text-muted-foreground text-right truncate'
+                              )}
+                            >
+                              {colDef?.label}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="w-24 shrink-0 border-x border-border/70 bg-card flex flex-col">
+                  <div className="h-7 flex items-center justify-center bg-muted/30 text-[11px] text-muted-foreground font-medium border-b border-border/40">
+                    {lotMultiplier > 1 ? `Qty: ${lotMultiplier}L` : 'Qty: 1L'}
+                  </div>
+                  <div className="h-9 flex flex-col items-center justify-center bg-muted/40 leading-tight">
+                    <span className="text-[11px] font-medium">Strike</span>
+                    <span className="text-[10px] text-muted-foreground">
+                      {viewMode === 'greeks' ? '(IV)' : '(Straddle)'}
+                    </span>
+                  </div>
+                </div>
+
+                {visiblePeColumns.length > 0 && (
+                  <div className="flex-1 min-w-0 flex flex-col">
+                    <div className="h-7 flex items-center justify-center bg-muted/30 text-rose-400 font-bold text-xs tracking-wider border-b border-border/40">
+                      PUTS
+                    </div>
+                    <div ref={peHeaderScrollRef} className="overflow-x-hidden">
+                      <div className="min-w-max h-9 flex items-center justify-start bg-muted/50">
+                        {visiblePeColumns.map((key) => {
+                          const colDef = COLUMN_DEFINITIONS.find((c) => c.key === key)
+                          return (
+                            <div
+                              key={key}
+                              className={cn(
+                                COL_WIDTH_CLASS,
+                                'text-[11px] font-medium text-muted-foreground text-left truncate'
+                              )}
+                            >
+                              {colDef?.label}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Vertically Scrollable Body */}
+              <div className="max-h-[calc(100vh-250px)] min-h-[340px] overflow-y-auto">
+                <div className="flex w-full items-stretch">
+                  {/* Left Pane: Calls */}
+                  {visibleCeColumns.length > 0 && (
+                    <div
+                      ref={ceScrollRef}
+                      className="flex-1 min-w-0 overflow-x-hidden"
+                    >
+                      <div className="min-w-max">
+                        {data.chain.map((strike, idx) => {
+                          const nextStrike = data.chain[idx + 1]
+                          const spot = data.underlying_ltp || 0
+                          const showSpotDividerHere =
+                            spot > 0 &&
+                            nextStrike &&
+                            strike.strike <= spot &&
+                            nextStrike.strike > spot
+
+                          return (
+                            <React.Fragment key={strike.strike}>
+                              <OptionChainSideRow
+                                side="ce"
+                                strike={strike}
+                                previousStrike={previousDataRef.current.get(strike.strike)}
+                                baselineOiMap={baselineOiRef.current}
+                                extremes={extremes}
+                                maxBarValue={maxBarValue}
+                                spotPrice={spot}
+                                forwardPrice={data.forward_price ?? spot}
+                                visibleColumns={visibleCeColumns}
+                                barDataSource={barDataSource}
+                                barStyle={barStyle}
+                                optionExchange={optionExchange}
+                                hoveredStrike={hoveredStrike}
+                                onHoverStrike={setHoveredStrike}
+                                onPlaceOrder={handlePlaceOrder}
+                              />
+                              {showSpotDividerHere && (
+                                <div className="h-4 flex items-center w-full">
+                                  <div className="w-full h-[2px] bg-gradient-to-r from-amber-500/20 to-amber-400" />
                                 </div>
-                              )
-                            })}
+                              )}
+                            </React.Fragment>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Center Pane: Pinned Strike Column */}
+                  <div className="w-24 shrink-0 border-x border-border/70 bg-card z-10">
+                    {data.chain.map((strike, idx) => {
+                      const nextStrike = data.chain[idx + 1]
+                      const spot = data.underlying_ltp || 0
+                      const showSpotDividerHere =
+                        spot > 0 &&
+                        nextStrike &&
+                        strike.strike <= spot &&
+                        nextStrike.strike > spot
+
+                      const label = strike.ce?.label ?? strike.pe?.label ?? ''
+                      const isATM = label === 'ATM'
+                      const straddleLtp =
+                        strike.ce?.ltp !== undefined && strike.pe?.ltp !== undefined
+                          ? strike.ce.ltp + strike.pe.ltp
+                          : null
+                      const avgIv =
+                        strike.ce?.implied_volatility !== undefined &&
+                        strike.pe?.implied_volatility !== undefined
+                          ? (strike.ce.implied_volatility + strike.pe.implied_volatility) / 2
+                          : (strike.ce?.implied_volatility ?? strike.pe?.implied_volatility)
+
+                      return (
+                        <React.Fragment key={strike.strike}>
+                          <div
+                            onMouseEnter={() => setHoveredStrike(strike.strike)}
+                            onMouseLeave={() => setHoveredStrike(null)}
+                            className={cn(
+                              'h-11 flex flex-col items-center justify-center border-b border-border/50 px-1 transition-colors',
+                              isATM
+                                ? 'bg-amber-500/20 border-y border-amber-400/50'
+                                : 'bg-muted/30',
+                              hoveredStrike === strike.strike && 'bg-muted/50'
+                            )}
+                          >
+                            <div className="flex items-center gap-1">
+                              <span
+                                className={cn(
+                                  'font-mono font-bold text-sm leading-tight',
+                                  isATM && 'text-amber-300'
+                                )}
+                              >
+                                {strike.strike}
+                              </span>
+                              {isATM && (
+                                <span className="px-1 py-0 rounded bg-amber-500/30 text-amber-200 text-[9px] font-bold leading-tight">
+                                  ATM
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono text-[10px] text-muted-foreground leading-tight">
+                              {viewMode === 'greeks'
+                                ? avgIv !== undefined && Number.isFinite(avgIv)
+                                  ? avgIv.toFixed(2)
+                                  : '-'
+                                : straddleLtp !== null
+                                  ? straddleLtp.toFixed(2)
+                                  : '-'}
+                            </div>
                           </div>
-                        </TableHead>
-                      )}
-                      <TableHead className="text-center bg-muted/30 text-xs w-20 min-w-20">
-                        Strike
-                      </TableHead>
-                      {visiblePeColumns.length > 0 && (
-                        <TableHead className="p-0 border-l border-border">
-                          <div className="flex">
-                            {visiblePeColumns.map((key) => {
-                              const colDef = COLUMN_DEFINITIONS.find((c) => c.key === key)
-                              return (
-                                <div
-                                  key={key}
-                                  className={cn(
-                                    'flex-1 px-2 py-2 text-xs font-medium min-w-0',
-                                    colDef?.align === 'right' && 'text-right',
-                                    colDef?.align === 'center' && 'text-center',
-                                    colDef?.align === 'left' && 'text-left'
-                                  )}
-                                >
-                                  {colDef?.label}
+                          {showSpotDividerHere && (
+                            <div className="h-4 flex items-center justify-center relative">
+                              <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[2px] bg-amber-400" />
+                              <span className="relative z-10 px-2 py-0.5 rounded-full bg-background border border-amber-400/80 text-amber-300 font-mono font-bold text-[10px] shadow-sm leading-none">
+                                {formatPrice(spot)}
+                              </span>
+                            </div>
+                          )}
+                        </React.Fragment>
+                      )
+                    })}
+                  </div>
+
+                  {/* Right Pane: Puts */}
+                  {visiblePeColumns.length > 0 && (
+                    <div
+                      ref={peScrollRef}
+                      className="flex-1 min-w-0 overflow-x-hidden"
+                    >
+                      <div className="min-w-max">
+                        {data.chain.map((strike, idx) => {
+                          const nextStrike = data.chain[idx + 1]
+                          const spot = data.underlying_ltp || 0
+                          const showSpotDividerHere =
+                            spot > 0 &&
+                            nextStrike &&
+                            strike.strike <= spot &&
+                            nextStrike.strike > spot
+
+                          return (
+                            <React.Fragment key={strike.strike}>
+                              <OptionChainSideRow
+                                side="pe"
+                                strike={strike}
+                                previousStrike={previousDataRef.current.get(strike.strike)}
+                                baselineOiMap={baselineOiRef.current}
+                                extremes={extremes}
+                                maxBarValue={maxBarValue}
+                                spotPrice={spot}
+                                forwardPrice={data.forward_price ?? spot}
+                                visibleColumns={visiblePeColumns}
+                                barDataSource={barDataSource}
+                                barStyle={barStyle}
+                                optionExchange={optionExchange}
+                                hoveredStrike={hoveredStrike}
+                                onHoverStrike={setHoveredStrike}
+                                onPlaceOrder={handlePlaceOrder}
+                              />
+                              {showSpotDividerHere && (
+                                <div className="h-4 flex items-center w-full">
+                                  <div className="w-full h-[2px] bg-gradient-to-l from-amber-500/20 to-amber-400" />
                                 </div>
-                              )
-                            })}
-                          </div>
-                        </TableHead>
-                      )}
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {data.chain.map((strike) => (
-                      <OptionChainRow
-                        key={strike.strike}
-                        strike={strike}
-                        previousStrike={previousDataRef.current.get(strike.strike)}
-                        maxBarValue={maxBarValue}
-                        visibleCeColumns={visibleCeColumns}
-                        visiblePeColumns={visiblePeColumns}
-                        barDataSource={barDataSource}
-                        barStyle={barStyle}
-                        optionExchange={optionExchange}
-                        onPlaceOrder={handlePlaceOrder}
-                      />
-                    ))}
-                  </TableBody>
-                </Table>
+                              )}
+                            </React.Fragment>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Always-visible synchronized bottom horizontal scrollbars */}
+              <div className="flex w-full items-stretch border-t border-border bg-muted/40 py-0.5">
+                {visibleCeColumns.length > 0 && (
+                  <div
+                    ref={ceBottomScrollRef}
+                    onPointerDown={() => markScrollDriver('ce')}
+                    onWheel={() => markScrollDriver('ce')}
+                    onScroll={handleCeBottomScroll}
+                    className="flex-1 min-w-0 overflow-x-scroll"
+                  >
+                    <div style={{ width: visibleCeColumns.length * 98, height: 1 }} />
+                  </div>
+                )}
+                <div className="w-24 shrink-0 border-x border-border/70 bg-card" />
+                {visiblePeColumns.length > 0 && (
+                  <div
+                    ref={peBottomScrollRef}
+                    onPointerDown={() => markScrollDriver('pe')}
+                    onWheel={() => markScrollDriver('pe')}
+                    onScroll={handlePeBottomScroll}
+                    className="flex-1 min-w-0 overflow-x-scroll"
+                  >
+                    <div style={{ width: visiblePeColumns.length * 98, height: 1 }} />
+                  </div>
+                )}
               </div>
             </CardContent>
           </Card>

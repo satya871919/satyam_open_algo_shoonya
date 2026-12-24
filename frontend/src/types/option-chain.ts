@@ -98,6 +98,20 @@ export type ColumnKey =
   | 'ce_gamma'
   | 'ce_theta'
   | 'ce_vega'
+  | 'ce_open'
+  | 'ce_high'
+  | 'ce_low'
+  | 'ce_prev_close'
+  | 'ce_int_value'
+  | 'ce_time_value'
+  | 'ce_int_value_fut'
+  | 'ce_time_value_fut'
+  | 'ce_itm_prob'
+  | 'ce_pop'
+  | 'ce_breakeven'
+  | 'ce_analysis'
+  | 'ce_dex'
+  | 'ce_gex'
   | 'strike'
   | 'pe_spread'
   | 'pe_ask_qty'
@@ -112,19 +126,35 @@ export type ColumnKey =
   | 'pe_gamma'
   | 'pe_theta'
   | 'pe_vega'
+  | 'pe_open'
+  | 'pe_high'
+  | 'pe_low'
+  | 'pe_prev_close'
+  | 'pe_int_value'
+  | 'pe_time_value'
+  | 'pe_int_value_fut'
+  | 'pe_time_value_fut'
+  | 'pe_itm_prob'
+  | 'pe_pop'
+  | 'pe_breakeven'
+  | 'pe_analysis'
+  | 'pe_dex'
+  | 'pe_gex'
 
 export type ColumnSide = 'ce' | 'pe' | 'center'
 
 /**
- * Which preset of columns the chain is showing. Both modes draw from the same
- * 27-column pool and each keeps its own visibility and ordering, so a wide
- * screen can mix price and Greek columns in either one.
+ * Which preset of columns the chain is showing. All modes draw from the same
+ * column pool and each keeps its own visibility and ordering.
  */
-export type ViewMode = 'price' | 'greeks'
+export type ViewMode = 'price' | 'greeks' | 'straddle' | 'dex_gex' | 'custom'
 
 export const VIEW_MODES: { value: ViewMode; label: string }[] = [
   { value: 'price', label: 'Price' },
   { value: 'greeks', label: 'Greeks' },
+  { value: 'straddle', label: 'Straddle' },
+  { value: 'dex_gex', label: 'DEX/GEX' },
+  { value: 'custom', label: 'Custom' },
 ]
 
 export interface ColumnDefinition {
@@ -134,9 +164,11 @@ export interface ColumnDefinition {
   width: string
   align: 'left' | 'center' | 'right'
   defaultVisible: boolean
-  formatter?: 'number' | 'price' | 'spread' | 'none' | 'iv' | 'greek' | 'gamma'
-  /** Marks the Greek columns, so the config UI can group them separately */
+  formatter?: 'number' | 'price' | 'spread' | 'none' | 'iv' | 'greek' | 'gamma' | 'percent'
+  /** Marks the 5 core Black-76 Greek columns, so the config UI can group them separately */
   isGreek?: boolean
+  /** Marks extended analytics/OHLC/exposure columns */
+  group?: 'price' | 'ohlc' | 'greek' | 'analytics' | 'exposure'
 }
 
 export const COLUMN_DEFINITIONS: ColumnDefinition[] = [
@@ -264,6 +296,147 @@ export const COLUMN_DEFINITIONS: ColumnDefinition[] = [
     defaultVisible: false,
     formatter: 'greek',
     isGreek: true,
+  },
+  // CE Extended OHLC, Analytics & Exposure
+  {
+    key: 'ce_open',
+    label: 'Open',
+    side: 'ce',
+    width: 'w-16',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'ohlc',
+  },
+  {
+    key: 'ce_high',
+    label: 'High',
+    side: 'ce',
+    width: 'w-16',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'ohlc',
+  },
+  {
+    key: 'ce_low',
+    label: 'Low',
+    side: 'ce',
+    width: 'w-16',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'ohlc',
+  },
+  {
+    key: 'ce_prev_close',
+    label: 'Prev. Close',
+    side: 'ce',
+    width: 'w-20',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'ohlc',
+  },
+  {
+    key: 'ce_int_value',
+    label: 'Int. Value',
+    side: 'ce',
+    width: 'w-20',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'analytics',
+  },
+  {
+    key: 'ce_time_value',
+    label: 'Time Value',
+    side: 'ce',
+    width: 'w-20',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'analytics',
+  },
+  {
+    key: 'ce_int_value_fut',
+    label: 'Int. Value FUT',
+    side: 'ce',
+    width: 'w-24',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'analytics',
+  },
+  {
+    key: 'ce_time_value_fut',
+    label: 'Time Value FUT',
+    side: 'ce',
+    width: 'w-24',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'analytics',
+  },
+  {
+    key: 'ce_itm_prob',
+    label: 'ITM Prob',
+    side: 'ce',
+    width: 'w-18',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'percent',
+    group: 'analytics',
+  },
+  {
+    key: 'ce_pop',
+    label: 'POP',
+    side: 'ce',
+    width: 'w-16',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'percent',
+    group: 'analytics',
+  },
+  {
+    key: 'ce_breakeven',
+    label: 'Breakeven',
+    side: 'ce',
+    width: 'w-20',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'analytics',
+  },
+  {
+    key: 'ce_analysis',
+    label: 'Analysis',
+    side: 'ce',
+    width: 'w-16',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'none',
+    group: 'analytics',
+  },
+  {
+    key: 'ce_gex',
+    label: 'GEX',
+    side: 'ce',
+    width: 'w-24',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'number',
+    group: 'exposure',
+  },
+  {
+    key: 'ce_dex',
+    label: 'DEX',
+    side: 'ce',
+    width: 'w-24',
+    align: 'right',
+    defaultVisible: false,
+    formatter: 'number',
+    group: 'exposure',
   },
   // Center column
   {
@@ -399,6 +572,147 @@ export const COLUMN_DEFINITIONS: ColumnDefinition[] = [
     formatter: 'iv',
     isGreek: true,
   },
+  // PE Extended OHLC, Analytics & Exposure
+  {
+    key: 'pe_open',
+    label: 'Open',
+    side: 'pe',
+    width: 'w-16',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'ohlc',
+  },
+  {
+    key: 'pe_high',
+    label: 'High',
+    side: 'pe',
+    width: 'w-16',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'ohlc',
+  },
+  {
+    key: 'pe_low',
+    label: 'Low',
+    side: 'pe',
+    width: 'w-16',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'ohlc',
+  },
+  {
+    key: 'pe_prev_close',
+    label: 'Prev. Close',
+    side: 'pe',
+    width: 'w-20',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'ohlc',
+  },
+  {
+    key: 'pe_int_value',
+    label: 'Int. Value',
+    side: 'pe',
+    width: 'w-20',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'analytics',
+  },
+  {
+    key: 'pe_time_value',
+    label: 'Time Value',
+    side: 'pe',
+    width: 'w-20',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'analytics',
+  },
+  {
+    key: 'pe_int_value_fut',
+    label: 'Int. Value FUT',
+    side: 'pe',
+    width: 'w-24',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'analytics',
+  },
+  {
+    key: 'pe_time_value_fut',
+    label: 'Time Value FUT',
+    side: 'pe',
+    width: 'w-24',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'analytics',
+  },
+  {
+    key: 'pe_itm_prob',
+    label: 'ITM Prob',
+    side: 'pe',
+    width: 'w-18',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'percent',
+    group: 'analytics',
+  },
+  {
+    key: 'pe_pop',
+    label: 'POP',
+    side: 'pe',
+    width: 'w-16',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'percent',
+    group: 'analytics',
+  },
+  {
+    key: 'pe_breakeven',
+    label: 'Breakeven',
+    side: 'pe',
+    width: 'w-20',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'price',
+    group: 'analytics',
+  },
+  {
+    key: 'pe_analysis',
+    label: 'Analysis',
+    side: 'pe',
+    width: 'w-16',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'none',
+    group: 'analytics',
+  },
+  {
+    key: 'pe_gex',
+    label: 'GEX',
+    side: 'pe',
+    width: 'w-24',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'number',
+    group: 'exposure',
+  },
+  {
+    key: 'pe_dex',
+    label: 'DEX',
+    side: 'pe',
+    width: 'w-24',
+    align: 'left',
+    defaultVisible: false,
+    formatter: 'number',
+    group: 'exposure',
+  },
 ]
 
 export const ALL_COLUMN_KEYS: ColumnKey[] = COLUMN_DEFINITIONS.map((col) => col.key)
@@ -416,6 +730,7 @@ export const ALL_COLUMN_KEYS: ColumnKey[] = COLUMN_DEFINITIONS.map((col) => col.
 export interface LogicalColumn {
   label: string
   isGreek: boolean
+  group?: 'price' | 'ohlc' | 'greek' | 'analytics' | 'exposure'
   /** The CE and PE keys this entry controls */
   keys: ColumnKey[]
 }
@@ -428,6 +743,7 @@ export const LOGICAL_COLUMNS: LogicalColumn[] = COLUMN_DEFINITIONS.filter(
   return {
     label: col.label,
     isGreek: Boolean(col.isGreek),
+    group: col.group ?? (col.isGreek ? 'greek' : 'price'),
     keys: COLUMN_DEFINITIONS.some((c) => c.key === peKey) ? [col.key, peKey] : [col.key],
   }
 })
@@ -461,45 +777,77 @@ export interface OptionChainPreferences {
  * displacing the prices.
  */
 const PRICE_MODE_ORDER: ColumnKey[] = [
-  'ce_oi',
-  'ce_volume',
-  'ce_bid_qty',
-  'ce_bid',
-  'ce_ltp',
-  'ce_ask',
-  'ce_ask_qty',
-  'ce_spread',
-  'ce_iv',
+  'ce_gex',
+  'ce_dex',
+  'ce_pop',
+  'ce_time_value_fut',
+  'ce_int_value_fut',
+  'ce_breakeven',
+  'ce_time_value',
+  'ce_int_value',
   'ce_vega',
   'ce_theta',
   'ce_gamma',
   'ce_delta',
+  'ce_itm_prob',
+  'ce_analysis',
+  'ce_prev_close',
+  'ce_low',
+  'ce_high',
+  'ce_open',
+  'ce_iv',
+  'ce_volume',
+  'ce_oi',
+  'ce_spread',
+  'ce_ask_qty',
+  'ce_ask',
+  'ce_bid',
+  'ce_bid_qty',
+  'ce_ltp',
   'strike',
-  'pe_spread',
-  'pe_ask_qty',
-  'pe_ask',
   'pe_ltp',
-  'pe_bid',
   'pe_bid_qty',
-  'pe_volume',
+  'pe_bid',
+  'pe_ask',
+  'pe_ask_qty',
+  'pe_spread',
   'pe_oi',
+  'pe_volume',
+  'pe_iv',
+  'pe_open',
+  'pe_high',
+  'pe_low',
+  'pe_prev_close',
+  'pe_analysis',
+  'pe_itm_prob',
   'pe_delta',
   'pe_gamma',
   'pe_theta',
   'pe_vega',
-  'pe_iv',
+  'pe_int_value',
+  'pe_time_value',
+  'pe_breakeven',
+  'pe_int_value_fut',
+  'pe_time_value_fut',
+  'pe_pop',
+  'pe_dex',
+  'pe_gex',
 ]
 
 /**
- * Column order for Greeks mode: Greeks first on each side with LTP against the
- * strike, price columns appended outward.
+ * Column order for Greeks mode: Greeks + Intrinsic/Time/ITM Prob/Analysis.
  */
 const GREEKS_MODE_ORDER: ColumnKey[] = [
+  'ce_int_value',
+  'ce_time_value',
   'ce_iv',
   'ce_vega',
   'ce_theta',
   'ce_gamma',
   'ce_delta',
+  'ce_itm_prob',
+  'ce_analysis',
+  'ce_prev_close',
   'ce_ltp',
   'ce_oi',
   'ce_volume',
@@ -508,13 +856,27 @@ const GREEKS_MODE_ORDER: ColumnKey[] = [
   'ce_ask',
   'ce_ask_qty',
   'ce_spread',
+  'ce_open',
+  'ce_high',
+  'ce_low',
+  'ce_int_value_fut',
+  'ce_time_value_fut',
+  'ce_pop',
+  'ce_breakeven',
+  'ce_gex',
+  'ce_dex',
   'strike',
   'pe_ltp',
+  'pe_prev_close',
+  'pe_analysis',
+  'pe_itm_prob',
   'pe_delta',
   'pe_gamma',
   'pe_theta',
   'pe_vega',
   'pe_iv',
+  'pe_time_value',
+  'pe_int_value',
   'pe_spread',
   'pe_ask_qty',
   'pe_ask',
@@ -522,30 +884,213 @@ const GREEKS_MODE_ORDER: ColumnKey[] = [
   'pe_bid_qty',
   'pe_volume',
   'pe_oi',
+  'pe_low',
+  'pe_high',
+  'pe_open',
+  'pe_int_value_fut',
+  'pe_time_value_fut',
+  'pe_pop',
+  'pe_breakeven',
+  'pe_dex',
+  'pe_gex',
+]
+
+const STRADDLE_MODE_ORDER: ColumnKey[] = [
+  'ce_oi',
+  'ce_volume',
+  'ce_iv',
+  'ce_pop',
+  'ce_breakeven',
+  'ce_time_value',
+  'ce_ltp',
+  ...PRICE_MODE_ORDER.filter(
+    (k) =>
+      k.startsWith('ce_') &&
+      !['ce_oi', 'ce_volume', 'ce_iv', 'ce_pop', 'ce_breakeven', 'ce_time_value', 'ce_ltp'].includes(k)
+  ),
+  'strike',
+  'pe_ltp',
+  'pe_time_value',
+  'pe_breakeven',
+  'pe_pop',
+  'pe_iv',
+  'pe_volume',
+  'pe_oi',
+  ...PRICE_MODE_ORDER.filter(
+    (k) =>
+      k.startsWith('pe_') &&
+      !['pe_ltp', 'pe_time_value', 'pe_breakeven', 'pe_pop', 'pe_iv', 'pe_volume', 'pe_oi'].includes(k)
+  ),
+]
+
+const DEX_GEX_MODE_ORDER: ColumnKey[] = [
+  'ce_gex',
+  'ce_dex',
+  'ce_pop',
+  'ce_time_value_fut',
+  'ce_int_value_fut',
+  'ce_breakeven',
+  'ce_ltp',
+  ...PRICE_MODE_ORDER.filter(
+    (k) =>
+      k.startsWith('ce_') &&
+      !['ce_gex', 'ce_dex', 'ce_pop', 'ce_time_value_fut', 'ce_int_value_fut', 'ce_breakeven', 'ce_ltp'].includes(k)
+  ),
+  'strike',
+  'pe_ltp',
+  'pe_breakeven',
+  'pe_int_value_fut',
+  'pe_time_value_fut',
+  'pe_pop',
+  'pe_dex',
+  'pe_gex',
+  ...PRICE_MODE_ORDER.filter(
+    (k) =>
+      k.startsWith('pe_') &&
+      !['pe_ltp', 'pe_breakeven', 'pe_int_value_fut', 'pe_time_value_fut', 'pe_pop', 'pe_dex', 'pe_gex'].includes(k)
+  ),
 ]
 
 export const DEFAULT_MODE_PREFERENCES: Record<ViewMode, ModePreferences> = {
   price: {
-    visibleColumns: DEFAULT_VISIBLE_COLUMNS,
+    visibleColumns: [
+      'ce_gex',
+      'ce_dex',
+      'ce_pop',
+      'ce_time_value_fut',
+      'ce_int_value_fut',
+      'ce_breakeven',
+      'ce_time_value',
+      'ce_int_value',
+      'ce_vega',
+      'ce_theta',
+      'ce_gamma',
+      'ce_delta',
+      'ce_itm_prob',
+      'ce_analysis',
+      'ce_prev_close',
+      'ce_low',
+      'ce_high',
+      'ce_open',
+      'ce_iv',
+      'ce_volume',
+      'ce_oi',
+      'ce_ask',
+      'ce_bid',
+      'ce_ltp',
+      'strike',
+      'pe_ltp',
+      'pe_bid',
+      'pe_ask',
+      'pe_oi',
+      'pe_volume',
+      'pe_iv',
+      'pe_open',
+      'pe_high',
+      'pe_low',
+      'pe_prev_close',
+      'pe_analysis',
+      'pe_itm_prob',
+      'pe_delta',
+      'pe_gamma',
+      'pe_theta',
+      'pe_vega',
+      'pe_int_value',
+      'pe_time_value',
+      'pe_breakeven',
+      'pe_int_value_fut',
+      'pe_time_value_fut',
+      'pe_pop',
+      'pe_dex',
+      'pe_gex',
+    ],
     columnOrder: PRICE_MODE_ORDER,
   },
   greeks: {
     visibleColumns: [
+      'ce_int_value',
+      'ce_time_value',
       'ce_iv',
       'ce_vega',
       'ce_theta',
       'ce_gamma',
       'ce_delta',
+      'ce_itm_prob',
+      'ce_analysis',
       'ce_ltp',
       'strike',
       'pe_ltp',
+      'pe_analysis',
+      'pe_itm_prob',
       'pe_delta',
       'pe_gamma',
       'pe_theta',
       'pe_vega',
       'pe_iv',
+      'pe_time_value',
+      'pe_int_value',
     ],
     columnOrder: GREEKS_MODE_ORDER,
+  },
+  straddle: {
+    visibleColumns: [
+      'ce_oi',
+      'ce_volume',
+      'ce_iv',
+      'ce_pop',
+      'ce_breakeven',
+      'ce_time_value',
+      'ce_ltp',
+      'strike',
+      'pe_ltp',
+      'pe_time_value',
+      'pe_breakeven',
+      'pe_pop',
+      'pe_iv',
+      'pe_volume',
+      'pe_oi',
+    ],
+    columnOrder: STRADDLE_MODE_ORDER,
+  },
+  dex_gex: {
+    visibleColumns: [
+      'ce_gex',
+      'ce_dex',
+      'ce_pop',
+      'ce_time_value_fut',
+      'ce_int_value_fut',
+      'ce_breakeven',
+      'ce_ltp',
+      'strike',
+      'pe_ltp',
+      'pe_breakeven',
+      'pe_int_value_fut',
+      'pe_time_value_fut',
+      'pe_pop',
+      'pe_dex',
+      'pe_gex',
+    ],
+    columnOrder: DEX_GEX_MODE_ORDER,
+  },
+  custom: {
+    visibleColumns: [
+      'ce_oi',
+      'ce_volume',
+      'ce_iv',
+      'ce_delta',
+      'ce_ltp',
+      'ce_bid',
+      'ce_ask',
+      'strike',
+      'pe_bid',
+      'pe_ask',
+      'pe_ltp',
+      'pe_delta',
+      'pe_iv',
+      'pe_volume',
+      'pe_oi',
+    ],
+    columnOrder: PRICE_MODE_ORDER,
   },
 }
 

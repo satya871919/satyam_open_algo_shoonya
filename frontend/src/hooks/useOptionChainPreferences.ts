@@ -108,10 +108,18 @@ function loadPreferences(): OptionChainPreferences {
         DEFAULT_MODE_PREFERENCES.price
       ),
       greeks: sanitizeMode(parsed.modes?.greeks, DEFAULT_MODE_PREFERENCES.greeks),
+      straddle: sanitizeMode(parsed.modes?.straddle, DEFAULT_MODE_PREFERENCES.straddle),
+      dex_gex: sanitizeMode(parsed.modes?.dex_gex, DEFAULT_MODE_PREFERENCES.dex_gex),
+      custom: sanitizeMode(parsed.modes?.custom, DEFAULT_MODE_PREFERENCES.custom),
     }
 
+    const validModes: ViewMode[] = ['price', 'greeks', 'straddle', 'dex_gex', 'custom']
+    const viewMode: ViewMode = validModes.includes(parsed.viewMode as ViewMode)
+      ? (parsed.viewMode as ViewMode)
+      : 'price'
+
     return {
-      viewMode: parsed.viewMode === 'greeks' ? 'greeks' : 'price',
+      viewMode,
       modes,
       strikeCount:
         typeof parsed.strikeCount === 'number' && parsed.strikeCount > 0

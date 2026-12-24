@@ -1,4 +1,4 @@
-import { Columns3, GripVertical } from 'lucide-react'
+import { ArrowLeftRight, Columns3, GripVertical } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -88,10 +88,23 @@ export function ColumnReorderPanel({
     return col?.side === 'ce'
   })
 
+  // Display CE columns from Strike outward (right-to-left in table), matching
+  // PE's top-to-bottom (Strike outward, left-to-right in table) order.
+  const ceDisplayColumns = [...ceColumns].reverse()
+
   const peColumns = localOrder.filter((key) => {
     const col = COLUMN_DEFINITIONS.find((c) => c.key === key)
     return col?.side === 'pe'
   })
+
+  const handleMirrorPeToCe = () => {
+    const mirroredCe = [...peColumns]
+      .reverse()
+      .map((peKey) => `ce_${peKey.slice(3)}` as ColumnKey)
+      .filter((ceKey) => COLUMN_DEFINITIONS.some((c) => c.key === ceKey))
+    const remainingCe = ceColumns.filter((k) => !mirroredCe.includes(k))
+    setLocalOrder([...remainingCe, ...mirroredCe, 'strike', ...peColumns])
+  }
 
   const getColumnLabel = (key: ColumnKey): string => {
     const col = COLUMN_DEFINITIONS.find((c) => c.key === key)
@@ -157,7 +170,7 @@ export function ColumnReorderPanel({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="icon" className="h-9 w-9">
+        <Button variant="outline" size="icon" className="h-8 w-8">
           <Columns3 className="h-4 w-4" />
           <span className="sr-only">Reorder columns</span>
         </Button>
@@ -166,17 +179,29 @@ export function ColumnReorderPanel({
         <DialogHeader>
           <DialogTitle>Reorder Columns</DialogTitle>
           <DialogDescription>
-            Drag columns to reorder them. CE and PE columns can only be reordered within their
-            respective sections.
+            Top = nearest to Strike, Bottom = outermost (CALLS: right-to-left, PUTS: left-to-right).
           </DialogDescription>
         </DialogHeader>
+
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs"
+            onClick={handleMirrorPeToCe}
+          >
+            <ArrowLeftRight className="mr-1.5 h-3.5 w-3.5" />
+            Mirror PUTS → CALLS
+          </Button>
+        </div>
 
         <div className="grid grid-cols-2 gap-4">
           <div>
             <h4 className="text-sm font-medium mb-2 text-green-500">CALLS (CE)</h4>
             <ScrollArea className="h-64 pr-2">
               <div className="space-y-1.5">
-                {ceColumns.map((key) => (
+                {ceDisplayColumns.map((key) => (
                   <DraggableColumn
                     key={key}
                     columnKey={key}
