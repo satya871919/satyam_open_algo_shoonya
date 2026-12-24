@@ -67,21 +67,19 @@ describe('oiProfileIndicator', () => {
     expect(pickActiveExpiries(expiries, 'NFO', afterClose)[0]).toBe('03-DEC-26')
   })
 
-  it('anchors OI bars close to the last candle and falls back to right edge when cramped', () => {
-    // Candle at 600px on a 1000px plot -> anchor right beside candle (+10px)
-    const beside = computeOIAnchor(600, 1000, 96)
-    expect(beside.side).toBe('left')
-    expect(beside.anchorX).toBe(610)
-    expect(beside.maxWidth).toBe(96)
+  it('anchors OI bars flush against the right price-axis line', () => {
+    const basic = computeOIAnchor(1000, 96)
+    expect(basic.side).toBe('right')
+    expect(basic.anchorX).toBe(1000)
+    expect(basic.maxWidth).toBe(96)
 
-    // Candle squeezed against right edge -> fall back cleanly to right-aligned leftward bars
-    const cramped = computeOIAnchor(970, 1000, 96)
-    expect(cramped.side).toBe('right')
-    expect(cramped.anchorX).toBe(1000)
+    const withAxis = computeOIAnchor(1000, 96, 'right', 990)
+    expect(withAxis.side).toBe('right')
+    expect(withAxis.anchorX).toBe(990)
+    expect(withAxis.maxWidth).toBe(96)
 
-    // Candle off-screen left -> fall back to right edge
-    const offscreen = computeOIAnchor(-20, 1000, 96)
-    expect(offscreen.side).toBe('right')
-    expect(offscreen.anchorX).toBe(1000)
+    const narrow = computeOIAnchor(200, 120)
+    expect(narrow.anchorX).toBe(200)
+    expect(narrow.maxWidth).toBe(70)
   })
 })
