@@ -45,6 +45,8 @@ Strike Labels (different for CE and PE):
     - Strike ABOVE ATM: CE is OTM, PE is ITM
 """
 
+import copy
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 import threading
@@ -80,6 +82,11 @@ _PREV_OI_LOCK = threading.Lock()
 _PREV_OI_CACHE: dict[tuple[str, str], float] = {}
 _PREV_OI_INFLIGHT: set[tuple[str, str]] = set()
 _FYERS_BACKOFF_UNTIL = 0.0
+
+_CHAIN_CACHE_LOCK = threading.Lock()
+_CHAIN_CACHE_TTL_SEC = 3.0
+_CHAIN_CACHE: dict[tuple, tuple[float, dict[str, Any], int]] = {}
+_CHAIN_INFLIGHT: dict[tuple, threading.Event] = {}
 
 
 def _warm_prev_oi_async(
@@ -137,7 +144,7 @@ def _warm_prev_oi_async(
 
             oi_by_sym = {s["symbol"]: float(s.get("oi") or 0) for s in symbols if s.get("oi", 0) > 0}
             sym_names = list(oi_by_sym.keys())
-            with ThreadPoolExecutor(max_workers=8) as pool:
+            with ThreadPoolExecutor(max_workers=4) as pool:
                 for sym, prev_oi in pool.map(_fetch_one, sym_names):
                     with _PREV_OI_LOCK:
                         if prev_oi is not None and prev_oi > 0:
@@ -559,6 +566,76 @@ def get_option_chain(
     Returns:
         Tuple of (success, response_data, status_code)
     """
+    cache_key = (
+        hashlib.sha256((api_key or "").encode()).hexdigest(),
+        (underlying or "").strip().upper(),
+        (exchange or "").strip().upper(),
+        (expiry_date or "").strip().upper(),
+        strike_count,
+        bool(with_quotes),
+        bool(with_greeks),
+        interest_rate,
+    )
+    is_leader = False
+    inflight_event: threading.Event | None = None
+    now_mono = time.monotonic()
+    with _CHAIN_CACHE_LOCK:
+        cached = _CHAIN_CACHE.get(cache_key)
+        if cached and (now_mono - cached[0]) < _CHAIN_CACHE_TTL_SEC:
+            return True, copy.deepcopy(cached[1]), cached[2]
+        inflight_event = _CHAIN_INFLIGHT.get(cache_key)
+        if inflight_event is None:
+            inflight_event = threading.Event()
+            _CHAIN_INFLIGHT[cache_key] = inflight_event
+            is_leader = True
+
+    if not is_leader and inflight_event is not None:
+        inflight_event.wait(timeout=15.0)
+        with _CHAIN_CACHE_LOCK:
+            cached = _CHAIN_CACHE.get(cache_key)
+            if cached:
+                return True, copy.deepcopy(cached[1]), cached[2]
+
+    try:
+        success, response_data, status_code = _fetch_option_chain_uncached(
+            underlying=underlying,
+            exchange=exchange,
+            expiry_date=expiry_date,
+            strike_count=strike_count,
+            api_key=api_key,
+            with_quotes=with_quotes,
+            with_greeks=with_greeks,
+            interest_rate=interest_rate,
+        )
+        if success and status_code == 200:
+            now_done = time.monotonic()
+            with _CHAIN_CACHE_LOCK:
+                if len(_CHAIN_CACHE) > 64:
+                    expired = [
+                        k for k, v in _CHAIN_CACHE.items() if (now_done - v[0]) >= _CHAIN_CACHE_TTL_SEC
+                    ]
+                    for k in expired:
+                        _CHAIN_CACHE.pop(k, None)
+                _CHAIN_CACHE[cache_key] = (now_done, copy.deepcopy(response_data), status_code)
+        return success, response_data, status_code
+    finally:
+        if is_leader and inflight_event is not None:
+            with _CHAIN_CACHE_LOCK:
+                _CHAIN_INFLIGHT.pop(cache_key, None)
+                inflight_event.set()
+
+
+def _fetch_option_chain_uncached(
+    underlying: str,
+    exchange: str,
+    expiry_date: str,
+    strike_count: int,
+    api_key: str,
+    with_quotes: bool = True,
+    with_greeks: bool = False,
+    interest_rate: float | None = None,
+) -> tuple[bool, dict[str, Any], int]:
+    """Uncached option chain fetch executed by the singleflight leader."""
     try:
         # Step 1: Parse underlying symbol
         base_symbol, embedded_expiry = parse_underlying_symbol(underlying)

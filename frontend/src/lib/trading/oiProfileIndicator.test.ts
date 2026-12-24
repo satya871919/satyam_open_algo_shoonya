@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  computeOIAnchor,
   convertExpiryForAPI,
   formatExpiryLabel,
   formatIndianOI,
@@ -64,5 +65,23 @@ describe('oiProfileIndicator', () => {
     // 2026-11-27 16:00 IST (10:30 UTC) -> today's expiry ended, auto-advance to next
     const afterClose = Date.UTC(2026, 10, 27, 10, 30, 0)
     expect(pickActiveExpiries(expiries, 'NFO', afterClose)[0]).toBe('03-DEC-26')
+  })
+
+  it('anchors OI bars close to the last candle and falls back to right edge when cramped', () => {
+    // Candle at 600px on a 1000px plot -> anchor right beside candle (+10px)
+    const beside = computeOIAnchor(600, 1000, 96)
+    expect(beside.side).toBe('left')
+    expect(beside.anchorX).toBe(610)
+    expect(beside.maxWidth).toBe(96)
+
+    // Candle squeezed against right edge -> fall back cleanly to right-aligned leftward bars
+    const cramped = computeOIAnchor(970, 1000, 96)
+    expect(cramped.side).toBe('right')
+    expect(cramped.anchorX).toBe(1000)
+
+    // Candle off-screen left -> fall back to right edge
+    const offscreen = computeOIAnchor(-20, 1000, 96)
+    expect(offscreen.side).toBe('right')
+    expect(offscreen.anchorX).toBe(1000)
   })
 })

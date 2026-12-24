@@ -532,7 +532,10 @@ def create_app():
         if path.startswith(("/assets/", "/static/")) or "." in path.rsplit("/", 1)[-1]:
             return make_response(("Not Found", 404))
 
-        return make_response((serve_react_app(), 404))
+        react_response = serve_react_app()
+        if isinstance(react_response, tuple):
+            return make_response(react_response)
+        return make_response((react_response, 404))
 
     @app.errorhandler(500)
     def internal_server_error(e):

@@ -28,7 +28,7 @@ const DEFAULT_SETTINGS: OIProfileSettings = {
   expiry: '',
   strikes: 8,
   width: 96,
-  refreshSec: 5,
+  refreshSec: 10,
   callColor: '#ef5350',
   putColor: '#26a69a',
   opacity: 72,
@@ -129,7 +129,46 @@ interface StrikeBarGeometry {
   topY: number
   bottomY: number
   hitLeftX: number
-  rightX: number
+  hitRightX: number
+}
+
+export interface OIAnchor {
+  side: 'left' | 'right'
+  anchorX: number
+  maxWidth: number
+}
+
+const OI_CANDLE_GAP_PX = 10
+const OI_MIN_BAR_AREA_PX = 40
+const OI_CHAIN_CACHE_TTL_MS = 3_000
+
+/**
+ * Anchor OI bars directly beside the latest candle when space permits;
+ * fall back to right-edge leftward bars when the last candle is near or past
+ * the right price axis.
+ */
+export function computeOIAnchor(
+  lastBarX: number,
+  plotWidth: number,
+  desiredWidth: number
+): OIAnchor {
+  const maxAllowed = Math.min(desiredWidth, Math.max(OI_MIN_BAR_AREA_PX, plotWidth * 0.35))
+  if (Number.isFinite(lastBarX) && lastBarX >= 0) {
+    const startX = Math.round(lastBarX + OI_CANDLE_GAP_PX)
+    const spaceRight = plotWidth - startX - 6
+    if (spaceRight >= OI_MIN_BAR_AREA_PX) {
+      return {
+        side: 'left',
+        anchorX: startX,
+        maxWidth: Math.min(maxAllowed, spaceRight),
+      }
+    }
+  }
+  return {
+    side: 'right',
+    anchorX: plotWidth,
+    maxWidth: maxAllowed,
+  }
 }
 
 function formatSignedOI(v: number): string {
@@ -322,7 +361,7 @@ class OIProfilePrimitive implements IPrimitive {
 
   getStrikeAt(x: number, y: number): StrikeBarGeometry | null {
     for (const g of this.geometries) {
-      if (x >= g.hitLeftX && x <= g.rightX && y >= g.topY && y <= g.bottomY) {
+      if (x >= g.hitLeftX && x <= g.hitRightX && y >= g.topY && y <= g.bottomY) {
         return g
       }
     }
@@ -347,8 +386,11 @@ class OIProfilePrimitive implements IPrimitive {
 
     if (!this.chain.length || !rc.priceScale.scaled) return
 
-    const rightX = rc.plotWidth
-    const maxWidth = Math.min(this.settings.width, Math.max(40, rc.plotWidth * 0.35))
+    const baseIndex = rc.dataLayer.baseIndex
+    const lastBarX =
+      Number.isFinite(baseIndex) && baseIndex >= 0 ? rc.timeScale.indexToX(baseIndex) : Number.NaN
+    const anchor = computeOIAnchor(lastBarX, rc.plotWidth, this.settings.width)
+    const maxWidth = anchor.maxWidth
     const baseAlpha = this.settings.opacity / 100
 
     let maxOi = 0
@@ -392,20 +434,31 @@ class OIProfilePrimitive implements IPrimitive {
         ctx.setLineDash([4, 4])
         ctx.beginPath()
         ctx.moveTo(0, y)
-        ctx.lineTo(rightX, y)
+        ctx.lineTo(rc.plotWidth, y)
         ctx.stroke()
         ctx.restore()
       }
 
       ctx.globalAlpha = isHovered ? Math.min(1, baseAlpha + 0.25) : baseAlpha
 
-      if (ceW > 0) {
-        ctx.fillStyle = this.settings.callColor
-        ctx.fillRect(rightX - ceW, y - halfBar - 0.5, ceW, halfBar)
-      }
-      if (peW > 0) {
-        ctx.fillStyle = this.settings.putColor
-        ctx.fillRect(rightX - peW, y + 0.5, peW, halfBar)
+      if (anchor.side === 'left') {
+        if (ceW > 0) {
+          ctx.fillStyle = this.settings.callColor
+          ctx.fillRect(anchor.anchorX, y - halfBar - 0.5, ceW, halfBar)
+        }
+        if (peW > 0) {
+          ctx.fillStyle = this.settings.putColor
+          ctx.fillRect(anchor.anchorX, y + 0.5, peW, halfBar)
+        }
+      } else {
+        if (ceW > 0) {
+          ctx.fillStyle = this.settings.callColor
+          ctx.fillRect(anchor.anchorX - ceW, y - halfBar - 0.5, ceW, halfBar)
+        }
+        if (peW > 0) {
+          ctx.fillStyle = this.settings.putColor
+          ctx.fillRect(anchor.anchorX - peW, y + 0.5, peW, halfBar)
+        }
       }
 
       const chg = this.oiChanges.get(item.strike)
@@ -414,19 +467,35 @@ class OIProfilePrimitive implements IPrimitive {
 
       if (slotH >= 8 && (ceChg !== 0 || peChg !== 0)) {
         ctx.font = '9px ui-monospace, SFMono-Regular, monospace'
-        ctx.textAlign = 'right'
+        ctx.textAlign = anchor.side === 'left' ? 'left' : 'right'
         ctx.textBaseline = 'middle'
         if (ceChg !== 0 && ceW > 0) {
-          ctx.fillStyle = ceChg > 0 ? '#4ade80' : '#f87171'
-          ctx.fillText(formatSignedOI(ceChg), rightX - ceW - 4, y - halfBar * 0.5 - 0.5)
+          const textX =
+            anchor.side === 'left' ? anchor.anchorX + ceW + 4 : anchor.anchorX - ceW - 4
+          if (anchor.side === 'right' || textX < rc.plotWidth - 28) {
+            ctx.fillStyle = ceChg > 0 ? '#4ade80' : '#f87171'
+            ctx.fillText(formatSignedOI(ceChg), textX, y - halfBar * 0.5 - 0.5)
+          }
         }
         if (peChg !== 0 && peW > 0) {
-          ctx.fillStyle = peChg > 0 ? '#4ade80' : '#f87171'
-          ctx.fillText(formatSignedOI(peChg), rightX - peW - 4, y + halfBar * 0.5 + 0.5)
+          const textX =
+            anchor.side === 'left' ? anchor.anchorX + peW + 4 : anchor.anchorX - peW - 4
+          if (anchor.side === 'right' || textX < rc.plotWidth - 28) {
+            ctx.fillStyle = peChg > 0 ? '#4ade80' : '#f87171'
+            ctx.fillText(formatSignedOI(peChg), textX, y + halfBar * 0.5 + 0.5)
+          }
         }
       }
 
       const hitWidth = Math.max(ceW, peW, 24)
+      const hitLeftX =
+        anchor.side === 'left'
+          ? Math.max(0, anchor.anchorX - 4)
+          : Math.max(0, anchor.anchorX - hitWidth - 8)
+      const hitRightX =
+        anchor.side === 'left'
+          ? Math.min(rc.plotWidth, anchor.anchorX + hitWidth + 8)
+          : anchor.anchorX
       geometries.push({
         strike: item.strike,
         ceOi,
@@ -436,8 +505,8 @@ class OIProfilePrimitive implements IPrimitive {
         y,
         topY: y - halfBar - 3,
         bottomY: y + halfBar + 3,
-        hitLeftX: Math.max(0, rightX - hitWidth - 8),
-        rightX,
+        hitLeftX,
+        hitRightX,
       })
     }
     ctx.restore()
@@ -481,8 +550,10 @@ export class OIProfileController {
       underlying: string
       expiry: string
       changes: Map<number, { ce: number; pe: number }>
+      ts: number
     }
   >()
+  private static inFlightKeys = new Set<string>()
 
   constructor(opts: OIProfileControllerOptions) {
     this.opts = opts
@@ -618,7 +689,6 @@ export class OIProfileController {
       return
     }
 
-    const seq = ++this.fetchSeq
     const chainCacheKey = `${target.optionsExchange}:${target.underlying}:${this.settings.expiry || 'auto'}:${this.settings.strikes}`
     const cachedChain = OIProfileController.chainCache.get(chainCacheKey)
     if (cachedChain && this.chain.length === 0) {
@@ -629,6 +699,14 @@ export class OIProfileController {
       this.resolvedExpiry = cachedChain.expiry
       this.primitive?.setData(this.chain, this.settings, cachedChain.changes)
     }
+    if (cachedChain && Date.now() - cachedChain.ts < OI_CHAIN_CACHE_TTL_MS) {
+      return
+    }
+    if (OIProfileController.inFlightKeys.has(chainCacheKey)) {
+      return
+    }
+    const seq = ++this.fetchSeq
+    OIProfileController.inFlightKeys.add(chainCacheKey)
     try {
       const expCacheKey = `${target.optionsExchange}:${target.underlying}`
       let candidates: string[] = []
@@ -756,6 +834,7 @@ export class OIProfileController {
         underlying: this.resolvedUnderlying,
         expiry: this.resolvedExpiry,
         changes,
+        ts: Date.now(),
       })
       this.primitive?.setData(this.chain, this.settings, changes)
 
@@ -766,6 +845,8 @@ export class OIProfileController {
       }
     } catch {
       // Non-fatal: keep previous OI snapshot if a poll fails
+    } finally {
+      OIProfileController.inFlightKeys.delete(chainCacheKey)
     }
   }
 

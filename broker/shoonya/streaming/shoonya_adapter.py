@@ -84,7 +84,7 @@ class MarketDataCache:
             if scrip:
                 self._cache.pop(scrip, None)
                 self._initialized_scrips.discard(scrip)
-                self.logger.info(f"Cleared cache for scrip {scrip}")
+                self.logger.debug(f"Cleared cache for scrip {scrip}")
             else:
                 cache_size = len(self._cache)
                 self._cache.clear()
@@ -130,7 +130,7 @@ class MarketDataCache:
         present_fields = sum(1 for field in basic_fields if field in data)
         completeness = present_fields / len(basic_fields)
 
-        self.logger.info(
+        self.logger.debug(
             f"Initializing cache for scrip {scrip} - "
             f"{present_fields}/{len(basic_fields)} fields present ({completeness:.1%})"
         )
