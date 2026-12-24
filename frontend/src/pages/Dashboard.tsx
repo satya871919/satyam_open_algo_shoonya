@@ -1,5 +1,5 @@
 import { BarChart3, BookOpen, FileText, FlaskConical, Radar, Search, Zap } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
@@ -59,13 +59,28 @@ function getPnLBadgeVariant(value: string | number): 'default' | 'destructive' |
   return 'secondary'
 }
 
+const MARGIN_CACHE_KEY = 'oa_dashboard_margin_cache'
+const MC_CACHE_KEY = 'oa_dashboard_mc_cache'
+
+function readCachedJson<T>(key: string): T | null {
+  try {
+    const raw = sessionStorage.getItem(key)
+    return raw ? (JSON.parse(raw) as T) : null
+  } catch {
+    return null
+  }
+}
+
 export default function Dashboard() {
-  const [marginData, setMarginData] = useState<MarginData | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
+  const [marginData, setMarginData] = useState<MarginData | null>(() =>
+    readCachedJson<MarginData>(MARGIN_CACHE_KEY)
+  )
+  const [isLoading, setIsLoading] = useState(() => !readCachedJson<MarginData>(MARGIN_CACHE_KEY))
   const [error, setError] = useState<string | null>(null)
-  const [masterContract, setMasterContract] = useState<MasterContractStatus>({
-    status: 'pending',
-  })
+  const [masterContract, setMasterContract] = useState<MasterContractStatus>(
+    () => readCachedJson<MasterContractStatus>(MC_CACHE_KEY) ?? { status: 'pending' }
+  )
+  const hasMarginDataRef = useRef(Boolean(marginData))
   const [isAuthenticated, setIsAuthenticated] = useState(true) // Assume authenticated initially
   // Broker token revoked/expired while the app session is still valid
   // (daily token rollover). Routes the user to /broker, not /login (#1400).
@@ -74,7 +89,9 @@ export default function Dashboard() {
   // Fetch dashboard funds data
   const fetchFundsData = useCallback(async () => {
     try {
-      setIsLoading(true)
+      if (!hasMarginDataRef.current) {
+        setIsLoading(true)
+      }
       const response = await fetch('/auth/dashboard-data', {
         credentials: 'include',
       })
@@ -93,8 +110,14 @@ export default function Dashboard() {
       const data = await response.json()
 
       if (data.status === 'success' && data.data) {
+        hasMarginDataRef.current = true
         setMarginData(data.data)
         setError(null)
+        try {
+          sessionStorage.setItem(MARGIN_CACHE_KEY, JSON.stringify(data.data))
+        } catch {
+          // Ignore storage quota errors
+        }
       } else {
         setError(data.message || 'Failed to fetch margin data')
       }
@@ -137,6 +160,13 @@ export default function Dashboard() {
 
       const data = await response.json()
       setMasterContract(data)
+      if (data?.status === 'success') {
+        try {
+          sessionStorage.setItem(MC_CACHE_KEY, JSON.stringify(data))
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
     } catch (_err) {
       setMasterContract({ status: 'error', message: 'Failed to check status' })
     }
@@ -145,11 +175,12 @@ export default function Dashboard() {
   useEffect(() => {
     checkMasterContractStatus()
 
-    // Poll every 5 seconds until successful
+    // Poll every 5 seconds until successful, then stop polling
     const interval = setInterval(() => {
       setMasterContract((prev) => {
         if (prev.status === 'success') {
-          return prev // Don't check again if already successful
+          clearInterval(interval)
+          return prev
         }
         checkMasterContractStatus()
         return prev
