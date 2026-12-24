@@ -472,6 +472,17 @@ export class OIProfileController {
   private lastPointer = { x: 0, y: 0 }
   private disposed = false
   private static expiryCache = new Map<string, { exp: string; ts: number }>()
+  private static chainCache = new Map<
+    string,
+    {
+      chain: OptionStrike[]
+      totalCeOi: number
+      totalPeOi: number
+      underlying: string
+      expiry: string
+      changes: Map<number, { ce: number; pe: number }>
+    }
+  >()
 
   constructor(opts: OIProfileControllerOptions) {
     this.opts = opts
@@ -608,6 +619,16 @@ export class OIProfileController {
     }
 
     const seq = ++this.fetchSeq
+    const chainCacheKey = `${target.optionsExchange}:${target.underlying}:${this.settings.expiry || 'auto'}:${this.settings.strikes}`
+    const cachedChain = OIProfileController.chainCache.get(chainCacheKey)
+    if (cachedChain && this.chain.length === 0) {
+      this.chain = cachedChain.chain
+      this.totalCeOi = cachedChain.totalCeOi
+      this.totalPeOi = cachedChain.totalPeOi
+      this.resolvedUnderlying = cachedChain.underlying
+      this.resolvedExpiry = cachedChain.expiry
+      this.primitive?.setData(this.chain, this.settings, cachedChain.changes)
+    }
     try {
       const expCacheKey = `${target.optionsExchange}:${target.underlying}`
       let candidates: string[] = []
@@ -728,6 +749,14 @@ export class OIProfileController {
       this.totalPeOi = totalPe
       this.resolvedUnderlying = chainRes.underlying || target.underlying
       this.resolvedExpiry = chainRes.expiry_date || usedExpiry
+      OIProfileController.chainCache.set(chainCacheKey, {
+        chain: slicedChain,
+        totalCeOi: totalCe,
+        totalPeOi: totalPe,
+        underlying: this.resolvedUnderlying,
+        expiry: this.resolvedExpiry,
+        changes,
+      })
       this.primitive?.setData(this.chain, this.settings, changes)
 
       if (this.hoveredStrike !== null && this.primitive) {

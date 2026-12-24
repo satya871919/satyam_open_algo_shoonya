@@ -98,7 +98,7 @@ def _warm_prev_oi_async(
 
             now_ist = datetime.now(UTC) + timedelta(hours=5, minutes=30)
             end_str = now_ist.strftime("%Y-%m-%d")
-            start_str = (now_ist - timedelta(days=10)).strftime("%Y-%m-%d")
+            start_str = (now_ist - timedelta(days=4)).strftime("%Y-%m-%d")
 
             def _fetch_one(sym: str) -> tuple[str, float | None]:
                 try:
@@ -137,7 +137,7 @@ def _warm_prev_oi_async(
 
             oi_by_sym = {s["symbol"]: float(s.get("oi") or 0) for s in symbols if s.get("oi", 0) > 0}
             sym_names = list(oi_by_sym.keys())
-            with ThreadPoolExecutor(max_workers=4) as pool:
+            with ThreadPoolExecutor(max_workers=8) as pool:
                 for sym, prev_oi in pool.map(_fetch_one, sym_names):
                     with _PREV_OI_LOCK:
                         if prev_oi is not None and prev_oi > 0:

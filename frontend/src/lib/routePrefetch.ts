@@ -7,13 +7,14 @@
 const prefetchedPaths = new Set<string>()
 
 const routeLoaders: Record<string, () => Promise<unknown>> = {
-  '/dashboard': () => import('@/pages/Dashboard'),
   '/positions': () => import('@/pages/Positions'),
   '/orderbook': () => import('@/pages/OrderBook'),
   '/tradebook': () => import('@/pages/TradeBook'),
   '/holdings': () => import('@/pages/Holdings'),
+  '/trading': () => import('@/pages/Trading'),
   '/scalping': () => import('@/pages/Scalping'),
   '/optionchain': () => import('@/pages/OptionChain'),
+  '/tools/option-chain': () => import('@/pages/OptionChain'),
   '/tools': () => import('@/pages/Tools'),
   '/sandbox': () => import('@/pages/Sandbox'),
   '/analyzer': () => import('@/pages/Analyzer'),
@@ -48,7 +49,14 @@ export function prefetchRoute(href: string): void {
   })
 }
 
-const CORE_TRADING_ROUTES = ['/dashboard', '/positions', '/orderbook', '/tradebook', '/holdings']
+const CORE_TRADING_ROUTES = [
+  '/positions',
+  '/orderbook',
+  '/tradebook',
+  '/holdings',
+  '/tools/option-chain',
+  '/trading',
+]
 
 /**
  * Prefetch the core trading tabs once the browser is idle so tab switches
