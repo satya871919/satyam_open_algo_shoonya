@@ -102,27 +102,50 @@ def _warm_prev_oi_async(
 
             def _fetch_one(sym: str) -> tuple[str, float | None]:
                 try:
+                    # Shoonya EODChartData (interval='D') carries no OI; TPSeries (1h) does.
                     ok, resp, _ = get_history(
                         symbol=sym,
                         exchange=options_exchange,
-                        interval="D",
+                        interval="1h",
                         start_date=start_str,
                         end_date=end_str,
                         api_key=api_key,
                     )
                     rows = (resp.get("data") or []) if ok else []
-                    if len(rows) >= 2:
-                        return sym, float(rows[-2].get("oi") or 0)
-                    return sym, 0.0
+                    if not rows:
+                        return sym, None
+                    last_ts = rows[-1].get("timestamp")
+                    latest_day = (
+                        (datetime.fromtimestamp(int(last_ts), tz=UTC) + timedelta(hours=5, minutes=30)).strftime(
+                            "%Y-%m-%d"
+                        )
+                        if last_ts is not None
+                        else day_key
+                    )
+                    for row in reversed(rows):
+                        ts = row.get("timestamp")
+                        val = float(row.get("oi") or 0)
+                        if ts is not None and val > 0:
+                            r_day = (
+                                datetime.fromtimestamp(int(ts), tz=UTC) + timedelta(hours=5, minutes=30)
+                            ).strftime("%Y-%m-%d")
+                            if r_day < latest_day:
+                                return sym, val
+                    return sym, None
                 except Exception:
                     return sym, None
 
-            sym_names = [s["symbol"] for s in symbols if s.get("oi", 0) > 0]
+            oi_by_sym = {s["symbol"]: float(s.get("oi") or 0) for s in symbols if s.get("oi", 0) > 0}
+            sym_names = list(oi_by_sym.keys())
             with ThreadPoolExecutor(max_workers=4) as pool:
                 for sym, prev_oi in pool.map(_fetch_one, sym_names):
                     with _PREV_OI_LOCK:
-                        if prev_oi is not None:
+                        if prev_oi is not None and prev_oi > 0:
                             _PREV_OI_CACHE[(sym, day_key)] = prev_oi
+                        else:
+                            # Broker daily history lacks historical OI: use first-seen OI
+                            # as session baseline so ΔOI tracks intraday changes, not total OI.
+                            _PREV_OI_CACHE[(sym, day_key)] = oi_by_sym[sym]
                         _PREV_OI_INFLIGHT.discard((sym, day_key))
         except Exception as exc:
             logger.debug(f"Background prev_oi warm skipped: {exc}")

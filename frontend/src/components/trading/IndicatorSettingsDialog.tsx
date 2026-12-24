@@ -157,8 +157,15 @@ export function IndicatorSettingsDialog({
    */
   const normalise = useCallback(
     (given: Record<string, unknown>): Record<string, unknown> => {
-      if (!req || !script) return given
+      if (!req) return given
       const out = { ...given }
+      for (const f of req.styleInputs) {
+        if (f.type === 'number' && f.min !== undefined && f.key in out) {
+          const n = Number(out[f.key])
+          if (Number.isFinite(n) && n < f.min) out[f.key] = f.min
+        }
+      }
+      if (!script) return out
       for (const f of req.inputs) {
         if (f.type !== 'interval') continue
         out[f.key] = scriptIntervalChoices(f.options, chartInterval, given[f.key]).value

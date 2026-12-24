@@ -189,9 +189,10 @@ def _fetch_daily_oi_changes(
                 if success and resp.get("data"):
                     data = resp["data"]
                     if len(data) >= 2:
-                        prev_oi = data[-2].get("oi", 0) or 0
-                        return symbol, float(prev_oi)
-                    return symbol, 0.0
+                        prev_oi = float(data[-2].get("oi", 0) or 0)
+                        if prev_oi > 0:
+                            return symbol, prev_oi
+                    return symbol, None
 
                 # Rate limited - retry with backoff
                 if status_code == 429 and attempt < MAX_RETRIES:

@@ -93,7 +93,7 @@ export const OPEN_INTEREST_DESCRIPTOR: IndicatorDescriptor = {
       default: DEFAULT_SETTINGS.opacity,
       min: 15,
       max: 100,
-      step: 5,
+      step: 1,
     },
     {
       key: 'showPercent',
@@ -108,8 +108,8 @@ export const OPEN_INTEREST_DESCRIPTOR: IndicatorDescriptor = {
       type: 'line',
       title: 'OI',
       style: {
-        color: 'transparent',
-        lineWidth: 0,
+        color: '#26a69a',
+        lineWidth: 1,
         visible: false,
       },
     },
@@ -308,7 +308,9 @@ class OIProfilePrimitive implements IPrimitive {
   ): void {
     this.chain = chain
     this.settings = settings
-    this.oiChanges = oiChanges ?? new Map()
+    if (oiChanges !== undefined) {
+      this.oiChanges = oiChanges
+    }
     this.host?.requestUpdate()
   }
 
@@ -469,6 +471,7 @@ export class OIProfileController {
   private hoveredStrike: number | null = null
   private lastPointer = { x: 0, y: 0 }
   private disposed = false
+  private static expiryCache = new Map<string, { exp: string; ts: number }>()
 
   constructor(opts: OIProfileControllerOptions) {
     this.opts = opts
@@ -606,40 +609,46 @@ export class OIProfileController {
 
     const seq = ++this.fetchSeq
     try {
+      const expCacheKey = `${target.optionsExchange}:${target.underlying}`
       let candidates: string[] = []
       if (this.settings.expiry) {
         candidates = [convertExpiryForAPI(this.settings.expiry)]
       } else {
-        let rawExpiries: string[] = []
-        try {
-          const searchExp = await oiProfileApi.getExpiries(
-            target.optionsExchange,
-            target.underlying
-          )
-          if (searchExp.status === 'success' && Array.isArray(searchExp.expiries)) {
-            rawExpiries = searchExp.expiries
+        const cached = OIProfileController.expiryCache.get(expCacheKey)
+        if (cached && Date.now() - cached.ts < 10 * 60 * 1000) {
+          candidates = [cached.exp]
+        } else {
+          let rawExpiries: string[] = []
+          try {
+            const searchExp = await oiProfileApi.getExpiries(
+              target.optionsExchange,
+              target.underlying
+            )
+            if (searchExp.status === 'success' && Array.isArray(searchExp.expiries)) {
+              rawExpiries = searchExp.expiries
+            }
+          } catch {
+            // Fall back to broker /expiry API below
           }
-        } catch {
-          // Fall back to broker /expiry API below
-        }
-        if (seq !== this.fetchSeq || this.disposed) return
-
-        if (rawExpiries.length === 0) {
-          const expRes = await optionChainApi.getExpiries(
-            this.opts.apiKey,
-            target.underlying,
-            target.optionsExchange,
-            'options'
-          )
           if (seq !== this.fetchSeq || this.disposed) return
-          if (expRes.status === 'success' && Array.isArray(expRes.data)) {
-            rawExpiries = expRes.data
-          }
-        }
 
-        candidates = pickActiveExpiries(rawExpiries, target.optionsExchange).map(
-          convertExpiryForAPI
-        )
+          if (rawExpiries.length === 0) {
+            const expRes = await optionChainApi.getExpiries(
+              this.opts.apiKey,
+              target.underlying,
+              target.optionsExchange,
+              'options'
+            )
+            if (seq !== this.fetchSeq || this.disposed) return
+            if (expRes.status === 'success' && Array.isArray(expRes.data)) {
+              rawExpiries = expRes.data
+            }
+          }
+
+          candidates = pickActiveExpiries(rawExpiries, target.optionsExchange).map(
+            convertExpiryForAPI
+          )
+        }
       }
 
       if (candidates.length === 0) return
@@ -658,6 +667,9 @@ export class OIProfileController {
         if (res.status === 'success' && Array.isArray(res.chain) && res.chain.length > 0) {
           chainRes = res
           usedExpiry = exp
+          if (!this.settings.expiry) {
+            OIProfileController.expiryCache.set(expCacheKey, { exp, ts: Date.now() })
+          }
           break
         }
       }
