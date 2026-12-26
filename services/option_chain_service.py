@@ -47,8 +47,10 @@ Strike Labels (different for CE and PE):
 
 import copy
 import hashlib
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 import threading
 import time
 from typing import Any
@@ -79,9 +81,69 @@ from utils.logging import get_logger
 logger = get_logger(__name__)
 
 _PREV_OI_LOCK = threading.Lock()
-_PREV_OI_CACHE: dict[tuple[str, str], float] = {}
+_PREV_OI_CACHE: dict[tuple[str, str], tuple[float, bool, float]] = {}
 _PREV_OI_INFLIGHT: set[tuple[str, str]] = set()
+_PREV_OI_FALLBACK_TTL_SEC = 120.0
 _FYERS_BACKOFF_UNTIL = 0.0
+_FYERS_EXPIRY_LOCK = threading.Lock()
+_FYERS_EXPIRY_CACHE: dict[tuple[str, str], tuple[str, float]] = {}
+_FYERS_EXPIRY_TTL_SEC = 1800.0
+_FYERS_PREV_OI_LOCK = threading.Lock()
+_FYERS_PREV_OI_CACHE: dict[tuple[str, str], tuple[float, bool, float]] = {}
+_FYERS_PREV_OI_INFLIGHT: set[tuple[str, str]] = set()
+_FYERS_PREV_OI_FALLBACK_TTL_SEC = 120.0
+_FYERS_PREV_OI_DISK_FILE = Path(__file__).resolve().parent.parent / "keys" / "fyers_prev_oi_cache.json"
+_FYERS_PREV_OI_DISK_LOADED = False
+_FYERS_HIST_BACKOFF_UNTIL = 0.0
+
+
+def _load_fyers_prev_oi_disk_cache(day_key: str) -> None:
+    """Load today's persisted previous-session OI cache once (<1ms) for instant startup."""
+    global _FYERS_PREV_OI_DISK_LOADED
+    if _FYERS_PREV_OI_DISK_LOADED:
+        return
+    _FYERS_PREV_OI_DISK_LOADED = True
+    try:
+        if not _FYERS_PREV_OI_DISK_FILE.exists():
+            return
+        raw = json.loads(_FYERS_PREV_OI_DISK_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or raw.get("day_key") != day_key:
+            return
+        entries = raw.get("entries")
+        if not isinstance(entries, dict):
+            return
+        now_mono = time.monotonic()
+        for f_sym, val in entries.items():
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                continue
+            if num > 0:
+                _FYERS_PREV_OI_CACHE[(str(f_sym), day_key)] = (num, True, now_mono)
+    except Exception as exc:
+        logger.debug(f"Could not read Fyers prev_oi disk cache: {exc}")
+
+
+def _save_fyers_prev_oi_disk_cache(day_key: str) -> None:
+    """Atomically persist today's real previous-session OI values for instant restarts."""
+    try:
+        with _FYERS_PREV_OI_LOCK:
+            entries = {
+                f_sym: val
+                for (f_sym, dk), (val, is_real, _) in _FYERS_PREV_OI_CACHE.items()
+                if dk == day_key and is_real and val > 0
+            }
+        if not entries:
+            return
+        _FYERS_PREV_OI_DISK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = _FYERS_PREV_OI_DISK_FILE.with_suffix(".tmp")
+        tmp_path.write_text(
+            json.dumps({"day_key": day_key, "entries": entries}),
+            encoding="utf-8",
+        )
+        tmp_path.replace(_FYERS_PREV_OI_DISK_FILE)
+    except Exception as exc:
+        logger.debug(f"Could not write Fyers prev_oi disk cache: {exc}")
 
 _CHAIN_CACHE_LOCK = threading.Lock()
 _CHAIN_CACHE_TTL_SEC = 3.0
@@ -105,7 +167,7 @@ def _warm_prev_oi_async(
 
             now_ist = datetime.now(UTC) + timedelta(hours=5, minutes=30)
             end_str = now_ist.strftime("%Y-%m-%d")
-            start_str = (now_ist - timedelta(days=4)).strftime("%Y-%m-%d")
+            start_str = (now_ist - timedelta(days=7)).strftime("%Y-%m-%d")
 
             def _fetch_one(sym: str) -> tuple[str, float | None]:
                 try:
@@ -146,13 +208,15 @@ def _warm_prev_oi_async(
             sym_names = list(oi_by_sym.keys())
             with ThreadPoolExecutor(max_workers=4) as pool:
                 for sym, prev_oi in pool.map(_fetch_one, sym_names):
+                    now_mono = time.monotonic()
                     with _PREV_OI_LOCK:
                         if prev_oi is not None and prev_oi > 0:
-                            _PREV_OI_CACHE[(sym, day_key)] = prev_oi
+                            _PREV_OI_CACHE[(sym, day_key)] = (prev_oi, True, now_mono)
                         else:
-                            # Broker daily history lacks historical OI: use first-seen OI
-                            # as session baseline so ΔOI tracks intraday changes, not total OI.
-                            _PREV_OI_CACHE[(sym, day_key)] = oi_by_sym[sym]
+                            # Transient error or missing historical OI: keep a short-lived
+                            # baseline so ΔOI stays 0 briefly and retries instead of locking
+                            # to 0 for the whole day.
+                            _PREV_OI_CACHE[(sym, day_key)] = (oi_by_sym[sym], False, now_mono)
                         _PREV_OI_INFLIGHT.discard((sym, day_key))
         except Exception as exc:
             logger.debug(f"Background prev_oi warm skipped: {exc}")
@@ -188,8 +252,17 @@ def _compute_shoonya_oi_changes(
                 if cur_oi <= 0:
                     continue
                 cache_key = (sym, day_key)
-                if cache_key in _PREV_OI_CACHE:
-                    q["oi_change"] = int(cur_oi - _PREV_OI_CACHE[cache_key])
+                cached_entry = _PREV_OI_CACHE.get(cache_key)
+                if cached_entry is not None:
+                    prev_val, is_real, cached_ts = cached_entry
+                    q["oi_change"] = int(cur_oi - prev_val)
+                    if (
+                        not is_real
+                        and (time.monotonic() - cached_ts) >= _PREV_OI_FALLBACK_TTL_SEC
+                        and cache_key not in _PREV_OI_INFLIGHT
+                    ):
+                        _PREV_OI_INFLIGHT.add(cache_key)
+                        to_warm.append({"symbol": sym, "oi": cur_oi})
                 elif cache_key not in _PREV_OI_INFLIGHT:
                     _PREV_OI_INFLIGHT.add(cache_key)
                     to_warm.append({"symbol": sym, "oi": cur_oi})
@@ -442,6 +515,113 @@ def _attach_chain_greeks(
             leg["vega"] = greeks["vega"]
 
 
+def _warm_fyers_prev_oi_async(
+    client: Any,
+    sym_pairs: list[tuple[str, float]],
+    day_key: str,
+) -> None:
+    """Populate previous-session closing OI via Fyers daily history (oi_flag=1).
+
+    Used when market is closed / rolled over and Fyers optionchain returns
+    ``oich == 0`` (``oi == prev_oi``), so ΔOI still displays the last trading
+    session's change beside the bars and in the tooltip.
+    """
+    global _FYERS_HIST_BACKOFF_UNTIL
+    if not sym_pairs or client is None or time.monotonic() < _FYERS_HIST_BACKOFF_UNTIL:
+        with _FYERS_PREV_OI_LOCK:
+            for f_sym, _ in sym_pairs:
+                _FYERS_PREV_OI_INFLIGHT.discard((f_sym, day_key))
+        return
+
+    def _worker() -> None:
+        global _FYERS_HIST_BACKOFF_UNTIL
+        try:
+            now_ist = datetime.now(UTC) + timedelta(hours=5, minutes=30)
+            end_str = now_ist.strftime("%Y-%m-%d")
+            start_str = (now_ist - timedelta(days=10)).strftime("%Y-%m-%d")
+
+            # Highest-OI strikes first so key levels populate within the first 1-2s.
+            ordered_pairs = sorted(sym_pairs, key=lambda item: item[1], reverse=True)
+            # Fyers Standard plan caps API calls at 5 req/s; pace at ~3.8 req/s so
+            # background warming stays under the limit and never stalls optionchain.
+            min_interval_sec = 0.26
+            last_call_ts = 0.0
+            added_real = False
+
+            for f_sym, fallback_oi in ordered_pairs:
+                if time.monotonic() < _FYERS_HIST_BACKOFF_UNTIL:
+                    with _FYERS_PREV_OI_LOCK:
+                        _FYERS_PREV_OI_CACHE[(f_sym, day_key)] = (
+                            fallback_oi,
+                            False,
+                            time.monotonic(),
+                        )
+                        _FYERS_PREV_OI_INFLIGHT.discard((f_sym, day_key))
+                    continue
+
+                prev_val: float | None = None
+                for attempt in range(2):
+                    wait = min_interval_sec - (time.monotonic() - last_call_ts)
+                    if wait > 0:
+                        time.sleep(wait)
+                    last_call_ts = time.monotonic()
+                    try:
+                        resp = client.history(
+                            {
+                                "symbol": f_sym,
+                                "resolution": "D",
+                                "date_format": "1",
+                                "range_from": start_str,
+                                "range_to": end_str,
+                                "cont_flag": "0",
+                                "oi_flag": "1",
+                            }
+                        )
+                        if not isinstance(resp, dict) or resp.get("s") != "ok":
+                            code = resp.get("code") if isinstance(resp, dict) else None
+                            msg = str(
+                                resp.get("message", "") if isinstance(resp, dict) else ""
+                            ).lower()
+                            if code in (-360, 429) or "limit" in msg:
+                                if attempt == 0:
+                                    time.sleep(1.2)
+                                    last_call_ts = time.monotonic()
+                                    continue
+                                _FYERS_HIST_BACKOFF_UNTIL = time.monotonic() + 30.0
+                            break
+                        candles = resp.get("candles") or []
+                        if len(candles) >= 2 and len(candles[-2]) >= 7:
+                            val = float(candles[-2][6] or 0)
+                            if val > 0:
+                                prev_val = val
+                        break
+                    except Exception:
+                        break
+
+                now_mono = time.monotonic()
+                with _FYERS_PREV_OI_LOCK:
+                    if prev_val is not None and prev_val > 0:
+                        _FYERS_PREV_OI_CACHE[(f_sym, day_key)] = (prev_val, True, now_mono)
+                        added_real = True
+                    else:
+                        _FYERS_PREV_OI_CACHE[(f_sym, day_key)] = (
+                            fallback_oi,
+                            False,
+                            now_mono,
+                        )
+                    _FYERS_PREV_OI_INFLIGHT.discard((f_sym, day_key))
+            if added_real:
+                _save_fyers_prev_oi_disk_cache(day_key)
+        except Exception as exc:
+            logger.debug(f"Fyers prev_oi warm skipped: {exc}")
+        finally:
+            with _FYERS_PREV_OI_LOCK:
+                for f_sym, _ in sym_pairs:
+                    _FYERS_PREV_OI_INFLIGHT.discard((f_sym, day_key))
+
+    threading.Thread(target=_worker, daemon=True, name="fyers-prev-oi-warm").start()
+
+
 def _try_fyers_option_quotes_map(
     base_symbol: str,
     options_exchange: str,
@@ -468,35 +648,55 @@ def _try_fyers_option_quotes_map(
         fyers_sym = to_fyers_symbol(base_symbol, spot_exch)
         strike_count = max(10, min(50, len(chain_symbols)))
 
-        resp = client.optionchain({"symbol": fyers_sym, "strikecount": strike_count, "timestamp": ""})
+        target_dt = ""
+        cached_expiry_ts = ""
+        if final_expiry:
+            try:
+                target_dt = datetime.strptime(final_expiry.upper(), "%d%b%y").strftime("%d-%m-%Y")
+                with _FYERS_EXPIRY_LOCK:
+                    exp_cached = _FYERS_EXPIRY_CACHE.get((fyers_sym, target_dt))
+                    if exp_cached and (time.monotonic() - exp_cached[1]) < _FYERS_EXPIRY_TTL_SEC:
+                        cached_expiry_ts = exp_cached[0]
+            except Exception:
+                target_dt = ""
+
+        # Use cached expiry timestamp so we make 1 Fyers HTTP call instead of 2 per refresh.
+        resp = client.optionchain(
+            {"symbol": fyers_sym, "strikecount": strike_count, "timestamp": cached_expiry_ts}
+        )
         if not isinstance(resp, dict) or resp.get("s") != "ok":
             code = resp.get("code") if isinstance(resp, dict) else None
             msg = str(resp.get("message", "") if isinstance(resp, dict) else "").lower()
             if code in (-360, 429) or "limit" in msg:
-                _FYERS_BACKOFF_UNTIL = time.monotonic() + 900.0
-                logger.warning("Fyers optionchain rate-limited (backing off 15m): %s", msg)
+                _FYERS_BACKOFF_UNTIL = time.monotonic() + 120.0
+                logger.warning("Fyers optionchain rate-limited (backing off 2m): %s", msg)
             return {}
 
         data = resp.get("data") or {}
-        if final_expiry:
-            try:
-                target_dt = datetime.strptime(final_expiry.upper(), "%d%b%y").strftime("%d-%m-%Y")
-                expiry_ts = ""
-                for exp_item in data.get("expiryData") or []:
-                    if str(exp_item.get("date") or "") == target_dt:
-                        expiry_ts = str(exp_item.get("expiry") or "")
-                        break
-                if expiry_ts:
-                    resp2 = client.optionchain(
-                        {"symbol": fyers_sym, "strikecount": strike_count, "timestamp": expiry_ts}
-                    )
-                    if isinstance(resp2, dict) and resp2.get("s") == "ok":
-                        data = resp2.get("data") or {}
-            except Exception:
-                pass
+        if target_dt and not cached_expiry_ts:
+            expiry_list = data.get("expiryData") or []
+            now_mono = time.monotonic()
+            expiry_ts = ""
+            with _FYERS_EXPIRY_LOCK:
+                for exp_item in expiry_list:
+                    d_str = str(exp_item.get("date") or "")
+                    e_ts = str(exp_item.get("expiry") or "")
+                    if d_str and e_ts:
+                        _FYERS_EXPIRY_CACHE[(fyers_sym, d_str)] = (e_ts, now_mono)
+                        if d_str == target_dt:
+                            expiry_ts = e_ts
+            # Skip second call when resp already returned the requested (nearest) expiry.
+            first_date = str(expiry_list[0].get("date") or "") if expiry_list else ""
+            if expiry_ts and target_dt != first_date:
+                resp2 = client.optionchain(
+                    {"symbol": fyers_sym, "strikecount": strike_count, "timestamp": expiry_ts}
+                )
+                if isinstance(resp2, dict) and resp2.get("s") == "ok":
+                    data = resp2.get("data") or {}
 
-        # Map (strike_float, "CE"|"PE") -> Fyers quote dict
-        fyers_by_key: dict[tuple[float, str], dict[str, Any]] = {}
+        # Map (strike_float, "CE"|"PE") -> (Fyers quote dict, fyers_option_symbol)
+        fyers_by_key: dict[tuple[float, str], tuple[dict[str, Any], str]] = {}
+        any_nonzero_oich = False
         for row in data.get("optionsChain") or []:
             s = row.get("strike_price")
             otype = str(row.get("option_type") or "").upper()
@@ -504,28 +704,64 @@ def _try_fyers_option_quotes_map(
                 continue
             ltp = float(row.get("ltp") or 0)
             ltpch = float(row.get("ltpch") or 0)
-            fyers_by_key[(float(s), otype)] = {
-                "ltp": ltp,
-                "bid": float(row.get("bid") or 0),
-                "ask": float(row.get("ask") or 0),
-                "bid_qty": 0,
-                "ask_qty": 0,
-                "open": 0,
-                "high": 0,
-                "low": 0,
-                "prev_close": round(ltp - ltpch, 2) if ltp > 0 else 0,
-                "volume": int(row.get("volume") or 0),
-                "oi": int(row.get("oi") or 0),
-                "oi_change": int(row.get("oich") or 0),
-            }
+            oi_val = int(row.get("oi") or 0)
+            oich_val = int(row.get("oich") or 0)
+            if oich_val != 0:
+                any_nonzero_oich = True
+            fyers_opt_sym = str(row.get("symbol") or "")
+            fyers_by_key[(float(s), otype)] = (
+                {
+                    "ltp": ltp,
+                    "bid": float(row.get("bid") or 0),
+                    "ask": float(row.get("ask") or 0),
+                    "bid_qty": 0,
+                    "ask_qty": 0,
+                    "open": 0,
+                    "high": 0,
+                    "low": 0,
+                    "prev_close": round(ltp - ltpch, 2) if ltp > 0 else 0,
+                    "volume": int(row.get("volume") or 0),
+                    "oi": oi_val,
+                    "oi_change": oich_val,
+                },
+                fyers_opt_sym,
+            )
 
         out: dict[str, dict[str, Any]] = {}
+        missing_for_warm: list[tuple[str, float]] = []
+        day_key = (datetime.now(UTC) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
+        if not any_nonzero_oich:
+            with _FYERS_PREV_OI_LOCK:
+                _load_fyers_prev_oi_disk_cache(day_key)
+
         for item in chain_symbols:
             strike_f = float(item["strike"])
-            if item["ce"]["exists"] and (strike_f, "CE") in fyers_by_key:
-                out[item["ce"]["symbol"]] = fyers_by_key[(strike_f, "CE")]
-            if item["pe"]["exists"] and (strike_f, "PE") in fyers_by_key:
-                out[item["pe"]["symbol"]] = fyers_by_key[(strike_f, "PE")]
+            for side, otype in (("ce", "CE"), ("pe", "PE")):
+                if not (item[side]["exists"] and (strike_f, otype) in fyers_by_key):
+                    continue
+                q_dict, f_sym = fyers_by_key[(strike_f, otype)]
+                if not any_nonzero_oich and f_sym and q_dict["oi"] > 0:
+                    cache_key = (f_sym, day_key)
+                    with _FYERS_PREV_OI_LOCK:
+                        entry = _FYERS_PREV_OI_CACHE.get(cache_key)
+                        if entry is not None:
+                            prev_val, is_real, cached_ts = entry
+                            if prev_val > 0:
+                                q_dict["oi_change"] = int(q_dict["oi"] - prev_val)
+                            if (
+                                not is_real
+                                and (time.monotonic() - cached_ts) >= _FYERS_PREV_OI_FALLBACK_TTL_SEC
+                                and cache_key not in _FYERS_PREV_OI_INFLIGHT
+                            ):
+                                _FYERS_PREV_OI_INFLIGHT.add(cache_key)
+                                missing_for_warm.append((f_sym, float(q_dict["oi"])))
+                        elif cache_key not in _FYERS_PREV_OI_INFLIGHT:
+                            _FYERS_PREV_OI_INFLIGHT.add(cache_key)
+                            missing_for_warm.append((f_sym, float(q_dict["oi"])))
+                out[item[side]["symbol"]] = q_dict
+
+        if missing_for_warm:
+            _warm_fyers_prev_oi_async(client, missing_for_warm, day_key)
         return out
     except Exception as exc:
         logger.debug(f"Fyers option chain fast-path skipped: {exc}")
