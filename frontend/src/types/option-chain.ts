@@ -46,6 +46,7 @@ export interface OptionData {
   prev_close: number
   volume: number
   oi: number
+  oi_change?: number
   lotsize: number
   tick_size: number
   /**
@@ -86,6 +87,7 @@ export interface OptionChainState {
 // Column configuration types
 export type ColumnKey =
   | 'ce_oi'
+  | 'ce_oi_change'
   | 'ce_volume'
   | 'ce_bid_qty'
   | 'ce_bid'
@@ -120,6 +122,7 @@ export type ColumnKey =
   | 'pe_bid'
   | 'pe_bid_qty'
   | 'pe_volume'
+  | 'pe_oi_change'
   | 'pe_oi'
   | 'pe_iv'
   | 'pe_delta'
@@ -176,6 +179,15 @@ export const COLUMN_DEFINITIONS: ColumnDefinition[] = [
   {
     key: 'ce_oi',
     label: 'OI',
+    side: 'ce',
+    width: 'w-20',
+    align: 'right',
+    defaultVisible: true,
+    formatter: 'number',
+  },
+  {
+    key: 'ce_oi_change',
+    label: 'Chg OI',
     side: 'ce',
     width: 'w-20',
     align: 'right',
@@ -513,6 +525,15 @@ export const COLUMN_DEFINITIONS: ColumnDefinition[] = [
     formatter: 'number',
   },
   {
+    key: 'pe_oi_change',
+    label: 'Chg OI',
+    side: 'pe',
+    width: 'w-20',
+    align: 'left',
+    defaultVisible: true,
+    formatter: 'number',
+  },
+  {
     key: 'pe_oi',
     label: 'OI',
     side: 'pe',
@@ -798,6 +819,7 @@ const PRICE_MODE_ORDER: ColumnKey[] = [
   'ce_iv',
   'ce_volume',
   'ce_oi',
+  'ce_oi_change',
   'ce_spread',
   'ce_ask_qty',
   'ce_ask',
@@ -811,6 +833,7 @@ const PRICE_MODE_ORDER: ColumnKey[] = [
   'pe_ask',
   'pe_ask_qty',
   'pe_spread',
+  'pe_oi_change',
   'pe_oi',
   'pe_volume',
   'pe_iv',
@@ -850,6 +873,7 @@ const GREEKS_MODE_ORDER: ColumnKey[] = [
   'ce_prev_close',
   'ce_ltp',
   'ce_oi',
+  'ce_oi_change',
   'ce_volume',
   'ce_bid_qty',
   'ce_bid',
@@ -883,6 +907,7 @@ const GREEKS_MODE_ORDER: ColumnKey[] = [
   'pe_bid',
   'pe_bid_qty',
   'pe_volume',
+  'pe_oi_change',
   'pe_oi',
   'pe_low',
   'pe_high',
@@ -897,6 +922,7 @@ const GREEKS_MODE_ORDER: ColumnKey[] = [
 
 const STRADDLE_MODE_ORDER: ColumnKey[] = [
   'ce_oi',
+  'ce_oi_change',
   'ce_volume',
   'ce_iv',
   'ce_pop',
@@ -906,7 +932,16 @@ const STRADDLE_MODE_ORDER: ColumnKey[] = [
   ...PRICE_MODE_ORDER.filter(
     (k) =>
       k.startsWith('ce_') &&
-      !['ce_oi', 'ce_volume', 'ce_iv', 'ce_pop', 'ce_breakeven', 'ce_time_value', 'ce_ltp'].includes(k)
+      ![
+        'ce_oi',
+        'ce_oi_change',
+        'ce_volume',
+        'ce_iv',
+        'ce_pop',
+        'ce_breakeven',
+        'ce_time_value',
+        'ce_ltp',
+      ].includes(k)
   ),
   'strike',
   'pe_ltp',
@@ -915,11 +950,21 @@ const STRADDLE_MODE_ORDER: ColumnKey[] = [
   'pe_pop',
   'pe_iv',
   'pe_volume',
+  'pe_oi_change',
   'pe_oi',
   ...PRICE_MODE_ORDER.filter(
     (k) =>
       k.startsWith('pe_') &&
-      !['pe_ltp', 'pe_time_value', 'pe_breakeven', 'pe_pop', 'pe_iv', 'pe_volume', 'pe_oi'].includes(k)
+      ![
+        'pe_ltp',
+        'pe_time_value',
+        'pe_breakeven',
+        'pe_pop',
+        'pe_iv',
+        'pe_volume',
+        'pe_oi_change',
+        'pe_oi',
+      ].includes(k)
   ),
 ]
 
@@ -975,6 +1020,7 @@ export const DEFAULT_MODE_PREFERENCES: Record<ViewMode, ModePreferences> = {
       'ce_iv',
       'ce_volume',
       'ce_oi',
+      'ce_oi_change',
       'ce_ask',
       'ce_bid',
       'ce_ltp',
@@ -982,6 +1028,7 @@ export const DEFAULT_MODE_PREFERENCES: Record<ViewMode, ModePreferences> = {
       'pe_ltp',
       'pe_bid',
       'pe_ask',
+      'pe_oi_change',
       'pe_oi',
       'pe_volume',
       'pe_iv',
@@ -1035,6 +1082,7 @@ export const DEFAULT_MODE_PREFERENCES: Record<ViewMode, ModePreferences> = {
   straddle: {
     visibleColumns: [
       'ce_oi',
+      'ce_oi_change',
       'ce_volume',
       'ce_iv',
       'ce_pop',
@@ -1048,6 +1096,7 @@ export const DEFAULT_MODE_PREFERENCES: Record<ViewMode, ModePreferences> = {
       'pe_pop',
       'pe_iv',
       'pe_volume',
+      'pe_oi_change',
       'pe_oi',
     ],
     columnOrder: STRADDLE_MODE_ORDER,
@@ -1075,6 +1124,7 @@ export const DEFAULT_MODE_PREFERENCES: Record<ViewMode, ModePreferences> = {
   custom: {
     visibleColumns: [
       'ce_oi',
+      'ce_oi_change',
       'ce_volume',
       'ce_iv',
       'ce_delta',
@@ -1088,6 +1138,7 @@ export const DEFAULT_MODE_PREFERENCES: Record<ViewMode, ModePreferences> = {
       'pe_delta',
       'pe_iv',
       'pe_volume',
+      'pe_oi_change',
       'pe_oi',
     ],
     columnOrder: PRICE_MODE_ORDER,

@@ -123,24 +123,30 @@ function calculateTotals(chain: OptionStrike[]): {
   peVolume: number
   ceOi: number
   peOi: number
+  ceOiChange: number
+  peOiChange: number
 } {
   let ceVolume = 0
   let peVolume = 0
   let ceOi = 0
   let peOi = 0
+  let ceOiChange = 0
+  let peOiChange = 0
 
   chain.forEach((strike) => {
     if (strike.ce) {
       ceVolume += strike.ce.volume ?? 0
       ceOi += strike.ce.oi ?? 0
+      ceOiChange += strike.ce.oi_change ?? 0
     }
     if (strike.pe) {
       peVolume += strike.pe.volume ?? 0
       peOi += strike.pe.oi ?? 0
+      peOiChange += strike.pe.oi_change ?? 0
     }
   })
 
-  return { ceVolume, peVolume, ceOi, peOi }
+  return { ceVolume, peVolume, ceOi, peOi, ceOiChange, peOiChange }
 }
 
 function getMaxValue(chain: OptionStrike[], dataSource: BarDataSource): number {
@@ -157,6 +163,8 @@ function getMaxValue(chain: OptionStrike[], dataSource: BarDataSource): number {
 interface ChainExtremes {
   maxCeOi: number
   maxPeOi: number
+  maxCeOiChg: number
+  maxPeOiChg: number
   maxCeVol: number
   maxPeVol: number
   maxAbsGex: number
@@ -169,6 +177,8 @@ function getChainExtremes(
 ): ChainExtremes {
   let maxCeOi = 0
   let maxPeOi = 0
+  let maxCeOiChg = 0
+  let maxPeOiChg = 0
   let maxCeVol = 0
   let maxPeVol = 0
   let maxAbsGex = 0
@@ -177,11 +187,15 @@ function getChainExtremes(
   chain.forEach((strike) => {
     const ceOi = strike.ce?.oi ?? 0
     const peOi = strike.pe?.oi ?? 0
+    const ceOiChg = Math.abs(strike.ce?.oi_change ?? 0)
+    const peOiChg = Math.abs(strike.pe?.oi_change ?? 0)
     const ceVol = strike.ce?.volume ?? 0
     const peVol = strike.pe?.volume ?? 0
 
     if (ceOi > maxCeOi) maxCeOi = ceOi
     if (peOi > maxPeOi) maxPeOi = peOi
+    if (ceOiChg > maxCeOiChg) maxCeOiChg = ceOiChg
+    if (peOiChg > maxPeOiChg) maxPeOiChg = peOiChg
     if (ceVol > maxCeVol) maxCeVol = ceVol
     if (peVol > maxPeVol) maxPeVol = peVol
 
@@ -199,6 +213,8 @@ function getChainExtremes(
   return {
     maxCeOi: maxCeOi || 1,
     maxPeOi: maxPeOi || 1,
+    maxCeOiChg: maxCeOiChg || 1,
+    maxPeOiChg: maxPeOiChg || 1,
     maxCeVol: maxCeVol || 1,
     maxPeVol: maxPeVol || 1,
     maxAbsGex: maxAbsGex || 1,
@@ -286,10 +302,13 @@ const OptionChainSideRow = React.memo(function OptionChainSideRow({
 
   const gex = calculateGex(leg?.gamma, leg?.oi, spotPrice, side)
   const dex = calculateDex(leg?.delta, leg?.oi, spotPrice)
-  const oiDelta = leg ? (leg.oi ?? 0) - (baselineOiMap.get(leg.symbol) ?? leg.oi ?? 0) : 0
+  const sessionOiDelta = leg ? (leg.oi ?? 0) - (baselineOiMap.get(leg.symbol) ?? leg.oi ?? 0) : 0
+  const oiDelta =
+    typeof leg?.oi_change === 'number' && leg.oi_change !== 0 ? leg.oi_change : sessionOiDelta
   const buildup = calculateBuildup(leg?.ltp, leg?.prev_close, oiDelta)
 
   const maxSideOi = side === 'ce' ? extremes.maxCeOi : extremes.maxPeOi
+  const maxSideOiChg = side === 'ce' ? extremes.maxCeOiChg : extremes.maxPeOiChg
   const maxSideVol = side === 'ce' ? extremes.maxCeVol : extremes.maxPeVol
   const isMaxOi = (leg?.oi ?? 0) > 0 && (leg?.oi ?? 0) >= maxSideOi * 0.999
 
@@ -358,6 +377,46 @@ const OptionChainSideRow = React.memo(function OptionChainSideRow({
             >
               {formatIndianCompact(leg?.oi)}
             </span>
+          </div>
+        )
+      }
+      case 'oi_change': {
+        const val = leg?.oi_change ?? 0
+        const absVal = Math.abs(val)
+        const pct = maxSideOiChg > 0 && absVal > 0 ? (absVal / maxSideOiChg) * 100 : 0
+        const isMaxChg = absVal > 0 && absVal >= maxSideOiChg * 0.999
+        const tone: 'green' | 'red' = val >= 0 ? 'green' : 'red'
+        return (
+          <div className="relative w-full">
+            {absVal > 0 && renderCellBar(pct, tone)}
+            <div
+              className={cn(
+                'relative z-10 flex flex-col leading-tight',
+                side === 'ce' ? 'items-end' : 'items-start'
+              )}
+            >
+              <span
+                className={cn(
+                  numClass,
+                  val > 0
+                    ? 'text-emerald-400'
+                    : val < 0
+                      ? 'text-rose-400'
+                      : 'text-muted-foreground/60',
+                  isMaxChg &&
+                    (val >= 0
+                      ? 'bg-emerald-500/25 border border-emerald-500/50 text-emerald-300 font-semibold px-1.5 py-0.5 rounded'
+                      : 'bg-rose-500/25 border border-rose-500/50 text-rose-300 font-semibold px-1.5 py-0.5 rounded')
+                )}
+              >
+                {val > 0 ? `+${formatIndianCompact(val)}` : formatIndianCompact(val)}
+              </span>
+              {absVal > 0 && (
+                <span className="font-mono tabular-nums text-[9px] text-muted-foreground">
+                  {pct.toFixed(1)}%
+                </span>
+              )}
+            </div>
           </div>
         )
       }
@@ -841,7 +900,9 @@ export default function OptionChain() {
   const dteDays = useMemo(() => calculateDteDays(data?.expiry_ts), [data?.expiry_ts])
   const totals = useMemo(
     () =>
-      data?.chain ? calculateTotals(data.chain) : { ceVolume: 0, peVolume: 0, ceOi: 0, peOi: 0 },
+      data?.chain
+        ? calculateTotals(data.chain)
+        : { ceVolume: 0, peVolume: 0, ceOi: 0, peOi: 0, ceOiChange: 0, peOiChange: 0 },
     [data?.chain]
   )
   const maxBarValue = useMemo(
@@ -855,6 +916,8 @@ export default function OptionChain() {
         : {
             maxCeOi: 1,
             maxPeOi: 1,
+            maxCeOiChg: 1,
+            maxPeOiChg: 1,
             maxCeVol: 1,
             maxPeVol: 1,
             maxAbsGex: 1,
@@ -1303,6 +1366,17 @@ export default function OptionChain() {
                 <span className="font-mono font-bold text-emerald-400">
                   {formatIndianCompact(totals.ceOi)}
                 </span>
+                {totals.ceOiChange !== 0 && (
+                  <span
+                    className={cn(
+                      'font-mono text-[11px]',
+                      totals.ceOiChange > 0 ? 'text-emerald-400' : 'text-rose-400'
+                    )}
+                  >
+                    ({totals.ceOiChange > 0 ? '+' : ''}
+                    {formatIndianCompact(totals.ceOiChange)})
+                  </span>
+                )}
                 <span className="text-muted-foreground/60">|</span>
                 <span className="text-muted-foreground">Vol</span>
                 <span className="font-mono font-medium">
@@ -1330,6 +1404,17 @@ export default function OptionChain() {
                 <span className="font-mono font-bold text-rose-400">
                   {formatIndianCompact(totals.peOi)}
                 </span>
+                {totals.peOiChange !== 0 && (
+                  <span
+                    className={cn(
+                      'font-mono text-[11px]',
+                      totals.peOiChange > 0 ? 'text-emerald-400' : 'text-rose-400'
+                    )}
+                  >
+                    ({totals.peOiChange > 0 ? '+' : ''}
+                    {formatIndianCompact(totals.peOiChange)})
+                  </span>
+                )}
                 <span className="text-muted-foreground/60">|</span>
                 <span className="text-muted-foreground">Vol</span>
                 <span className="font-mono font-medium">

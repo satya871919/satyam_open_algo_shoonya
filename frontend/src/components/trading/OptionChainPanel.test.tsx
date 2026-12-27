@@ -320,7 +320,8 @@ describe('OptionChainPanel', () => {
 
     const trigger = screen.getAllByRole('combobox').find((el) => el.textContent === 'LTP')
     await userEvent.click(trigger as HTMLElement)
-    await userEvent.click(await screen.findByRole('option', { name: new RegExp(name) }))
+    const matcher = name === 'OI' ? /^OI$/ : new RegExp(name)
+    await userEvent.click(await screen.findByRole('option', { name: matcher }))
 
     await waitFor(() => {
       const atm = Array.from(container.querySelectorAll('[class*="grid-cols"]')).find((row) =>
@@ -337,8 +338,9 @@ describe('OptionChainPanel', () => {
     const trigger = screen.getAllByRole('combobox').find((el) => el.textContent === 'LTP')
     await userEvent.click(trigger as HTMLElement)
 
-    for (const name of ['LTP', 'OI', 'Volume', 'IV', 'Delta', 'Gamma', 'Theta', 'Vega']) {
-      expect(await screen.findByRole('option', { name: new RegExp(name) })).toBeInTheDocument()
+    for (const name of ['LTP', 'OI', 'Chg OI', 'Volume', 'IV', 'Delta', 'Gamma', 'Theta', 'Vega']) {
+      const matcher = name === 'OI' ? /^OI$/ : new RegExp(name)
+      expect(await screen.findByRole('option', { name: matcher })).toBeInTheDocument()
     }
     expect(screen.getByText('Greeks')).toBeInTheDocument()
     expect(screen.getByText('Price')).toBeInTheDocument()

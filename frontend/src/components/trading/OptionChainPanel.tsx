@@ -81,6 +81,7 @@ type Exchange = (typeof EXCHANGES)[number]
 const METRICS = [
   { id: 'ltp', label: 'LTP', symbol: 'LTP', group: 'Price', dp: 2 },
   { id: 'oi', label: 'OI', symbol: 'OI', group: 'Price', dp: 0 },
+  { id: 'oi_change', label: 'Chg OI', symbol: 'ΔOI', group: 'Price', dp: 0 },
   { id: 'volume', label: 'Volume', symbol: 'Vol', group: 'Price', dp: 0 },
   { id: 'iv', label: 'IV', symbol: 'σ', group: 'Greeks', dp: 1 },
   { id: 'delta', label: 'Delta', symbol: 'Δ', group: 'Greeks', dp: 2 },
@@ -139,6 +140,17 @@ function compact(value: number | undefined): string {
   return String(Math.round(value))
 }
 
+/** Signed lakhs and crores for OI change values. */
+function compactSigned(value: number | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value === 0) return '-'
+  const abs = Math.abs(value)
+  const sign = value > 0 ? '+' : '-'
+  if (abs >= 1e7) return `${sign}${(abs / 1e7).toFixed(2)}Cr`
+  if (abs >= 1e5) return `${sign}${(abs / 1e5).toFixed(2)}L`
+  if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)}K`
+  return `${sign}${Math.round(abs)}`
+}
+
 /**
  * One leg's value for the selected metric.
  *
@@ -152,6 +164,7 @@ function metricOf(leg: OptionData | null, metric: Metric): string {
 
   if (metric === 'ltp') return leg.ltp > 0 ? leg.ltp.toFixed(2) : '-'
   if (metric === 'oi') return compact(leg.oi)
+  if (metric === 'oi_change') return compactSigned(leg.oi_change)
   if (metric === 'volume') return compact(leg.volume)
 
   const dp = METRICS.find((m) => m.id === metric)?.dp ?? 2
