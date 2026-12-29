@@ -109,27 +109,6 @@ def test_hybrid_history_fyers_primary_and_shoonya_fallback(tmp_path, monkeypatch
     assert payload2["source"] == "shoonya"
 
 
-def test_kronos_and_ultron_services_on_hybrid_df():
-    from services.ai_engines.kronos_forecast_service import forecast_next_candle
-    from services.ai_engines.ultron_analysis_service import analyze_symbol
-
-    df = _sample_df(80)
-    with (
-        patch("services.ai_engines.kronos_forecast_service.get_hybrid_history_df", return_value=df),
-        patch("services.ai_engines.ultron_analysis_service.get_hybrid_history_df", return_value=df),
-    ):
-        k_out = forecast_next_candle("NIFTY", "NSE_INDEX", "5m")
-        u_out = analyze_symbol("NIFTY", "NSE_INDEX", "15m", include_news=False)
-
-    assert k_out["status"] == "success"
-    assert k_out["direction"] in ("BULLISH", "BEARISH", "NEUTRAL")
-    assert k_out["predicted_high"] >= k_out["predicted_low"]
-
-    assert u_out["status"] == "success"
-    assert u_out["trend"] in ("BULLISH", "BEARISH", "SIDEWAYS")
-    assert -5 <= u_out["score"] <= 5
-
-
 def test_agent_ai_toolkit_sandbox_order_routing():
     from services.agent.tools import ToolContext
     from services.agent.tools.ai_engines import AIEnginesToolkit

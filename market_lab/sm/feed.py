@@ -458,11 +458,11 @@ def tip(sym):
     try:
         from market_lab import shoonya_bridge as SB
 
-        sdf = SB.fetch_history(sym, "5m", lookback_days=3)
+        sdf, src = SB.fetch_history_with_source(sym, "5m", lookback_days=3, allow_fyers=True)
         if sdf is not None and len(sdf) >= 5:
             df = sdf
             ltp = float(df["close"].iloc[-1])
-            source = "shoonya"
+            source = src or "shoonya"
     except Exception:
         df = None
     if df is None:
@@ -510,7 +510,7 @@ def chart(sym, tf="5m"):
     try:
         from market_lab import shoonya_bridge as SB
 
-        sdf = SB.fetch_history(sym, tf)
+        sdf, src = SB.fetch_history_with_source(sym, tf, allow_fyers=True)
         if sdf is not None and len(sdf) >= 5:
             df = sdf
             ltp = float(df["close"].iloc[-1])
@@ -518,7 +518,7 @@ def chart(sym, tf="5m"):
             if sq:
                 ltp = sq.get("ltp") or ltp
                 prev = sq.get("prev")
-            source = "shoonya"
+            source = src or "shoonya"
     except Exception:
         df = None
 

@@ -1,51 +1,23 @@
-"""AgentPanel toolkit for Kronos AI forecasting and Sandbox-only AI orders."""
+"""AgentPanel toolkit for Sandbox-only AI paper order placement."""
 
 from __future__ import annotations
 
 from services.agent.tools.base import OpenAlgoToolkit
-from services.ai_engines.kronos_forecast_service import forecast_next_candle
 from services.sandbox_service import sandbox_place_order
 
 
 class AIEnginesToolkit(OpenAlgoToolkit):
-    """Expose Kronos next-candle forecast and sandbox-only AI order placement."""
+    """Expose sandbox-only AI paper order placement."""
 
     def __init__(self, context):
         super().__init__(
             context,
             name="ai_engines",
             tools=[
-                self.kronos_forecast,
                 self.ai_sandbox_order,
             ],
             requires_confirmation_tools=["ai_sandbox_order"],
         )
-
-    def kronos_forecast(
-        self,
-        symbol: str,
-        exchange: str = "NSE",
-        interval: str = "5m",
-        lookback_days: int = 15,
-    ) -> str:
-        """Predict next-candle direction and high/low/close range using Kronos on Fyers+Shoonya OHLCV.
-
-        Args:
-            symbol: OpenAlgo symbol, for example ``RELIANCE`` or ``NIFTY``.
-            exchange: Exchange code. One of NSE, BSE, NFO, BFO, MCX, NSE_INDEX, BSE_INDEX.
-            interval: Candle interval. One of 1m, 3m, 5m, 15m, 30m, 1h, D.
-            lookback_days: Days of historical candles to feed the model (default 15).
-
-        Returns:
-            JSON with predicted_close, predicted_high, predicted_low, direction, and confidence.
-        """
-        result = forecast_next_candle(
-            symbol=symbol,
-            exchange=exchange,
-            interval=interval,
-            lookback_days=lookback_days,
-        )
-        return self.to_json(result)
 
     def ai_sandbox_order(
         self,

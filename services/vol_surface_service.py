@@ -6,7 +6,15 @@ at the current instant using live option chain quotes + Black-76 IV calculation.
 Uses OTM convention: CE IV for strikes >= ATM, PE IV for strikes < ATM.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+import copy
+from datetime import datetime
+import hashlib
+import threading
+import time
 from typing import Any
+
+import pytz
 
 from database.token_db_enhanced import fno_search_symbols
 from services.option_greeks_service import calculate_greeks, parse_option_symbol
@@ -24,6 +32,17 @@ from utils.constants import CRYPTO_EXCHANGES, INSTRUMENT_PERPFUT
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+_SURFACE_LOCK = threading.Lock()
+_SURFACE_CACHE: dict[tuple, tuple[float, float, dict[str, Any], int]] = {}
+_SURFACE_INFLIGHT: dict[tuple, threading.Event] = {}
+
+
+def _surface_ttl_sec(now_ist: datetime) -> float:
+    """Short TTL during IST market hours; longer TTL when market is closed."""
+    if now_ist.weekday() < 5 and (9, 0) <= (now_ist.hour, now_ist.minute) <= (23, 30):
+        return 30.0
+    return 300.0
 
 # Index symbols that need NSE_INDEX/BSE_INDEX for quotes
 NSE_INDEX_SYMBOLS = {
@@ -74,9 +93,78 @@ def get_vol_surface_data(
     Returns:
         Tuple of (success, response_data, status_code)
     """
+    if not expiry_dates:
+        return False, {"status": "error", "message": "At least one expiry is required"}, 400
+
+    ist = pytz.timezone("Asia/Kolkata")
+    now_ist = datetime.now(ist)
+    norm_expiries = tuple(e.strip().upper() for e in expiry_dates if e and e.strip())
+    if not norm_expiries:
+        return False, {"status": "error", "message": "At least one expiry is required"}, 400
+
+    key_hash = hashlib.sha256((api_key or "").encode()).hexdigest()
+    cache_key = (
+        key_hash,
+        (underlying or "").strip().upper(),
+        (exchange or "").strip().upper(),
+        norm_expiries,
+        int(strike_count),
+    )
+
+    is_leader = False
+    inflight_event: threading.Event | None = None
+    now_mono = time.monotonic()
+    with _SURFACE_LOCK:
+        cached = _SURFACE_CACHE.get(cache_key)
+        if cached and (now_mono - cached[0]) < cached[1]:
+            return True, copy.deepcopy(cached[2]), cached[3]
+        inflight_event = _SURFACE_INFLIGHT.get(cache_key)
+        if inflight_event is None:
+            inflight_event = threading.Event()
+            _SURFACE_INFLIGHT[cache_key] = inflight_event
+            is_leader = True
+
+    if not is_leader and inflight_event is not None:
+        inflight_event.wait(timeout=45.0)
+        with _SURFACE_LOCK:
+            cached = _SURFACE_CACHE.get(cache_key)
+            if cached:
+                return True, copy.deepcopy(cached[2]), cached[3]
+
     try:
-        if not expiry_dates:
-            return False, {"status": "error", "message": "At least one expiry is required"}, 400
+        success, response_data, status_code = _compute_vol_surface_data(
+            underlying=underlying,
+            exchange=exchange,
+            expiry_dates=list(norm_expiries),
+            strike_count=int(strike_count),
+            api_key=api_key,
+        )
+        if success and status_code == 200:
+            ttl = _surface_ttl_sec(now_ist)
+            done_mono = time.monotonic()
+            with _SURFACE_LOCK:
+                if len(_SURFACE_CACHE) > 64:
+                    expired = [k for k, v in _SURFACE_CACHE.items() if (done_mono - v[0]) >= v[1]]
+                    for k in expired:
+                        _SURFACE_CACHE.pop(k, None)
+                _SURFACE_CACHE[cache_key] = (done_mono, ttl, copy.deepcopy(response_data), status_code)
+        return success, response_data, status_code
+    finally:
+        if is_leader and inflight_event is not None:
+            with _SURFACE_LOCK:
+                _SURFACE_INFLIGHT.pop(cache_key, None)
+                inflight_event.set()
+
+
+def _compute_vol_surface_data(
+    underlying: str,
+    exchange: str,
+    expiry_dates: list[str],
+    strike_count: int,
+    api_key: str,
+) -> tuple[bool, dict[str, Any], int]:
+    """Uncached vol surface calculation with parallel per-expiry multiquotes."""
+    try:
 
         base_symbol = underlying.upper()
         quote_exchange = _get_quote_exchange(base_symbol, exchange)
@@ -166,57 +254,37 @@ def get_vol_surface_data(
 
         atm_strike = expiry_strike_data[0]["atm"]
 
-        # Step 4: For each expiry, fetch option LTPs and compute IV
-        surface = []  # surface[expiry_idx][strike_idx] = IV
-        expiry_info = []
-
-        for ed in expiry_strike_data:
+        # Step 4: Fetch option LTPs for all expiries in parallel and compute IV
+        def _fetch_expiry_row(ed: dict[str, Any]) -> tuple[list[float | None], dict[str, Any]]:
             expiry = ed["expiry"]
-
-            # Build symbol list for multiquotes - OTM convention
             symbols_to_fetch = []
-            symbol_map = {}  # symbol -> (strike, option_type)
-
             for strike in common_strikes:
-                if strike >= atm_strike:
-                    # Use CE for ATM and above
-                    sym = _build_sym(base_symbol, expiry, strike, "CE")
-                    opt_type = "CE"
-                else:
-                    # Use PE below ATM
-                    sym = _build_sym(base_symbol, expiry, strike, "PE")
-                    opt_type = "PE"
-
+                opt_type = "CE" if strike >= atm_strike else "PE"
+                sym = _build_sym(base_symbol, expiry, strike, opt_type)
                 symbols_to_fetch.append({"symbol": sym, "exchange": options_exchange})
-                symbol_map[sym] = (strike, opt_type)
 
-            # Batch fetch all LTPs
-            success_q, quotes_resp, _ = get_multiquotes(
-                symbols=symbols_to_fetch, api_key=api_key
-            )
+            quotes_map: dict[str, float] = {}
+            try:
+                success_q, quotes_resp, _ = get_multiquotes(
+                    symbols=symbols_to_fetch, api_key=api_key
+                )
+                if success_q and "results" in quotes_resp:
+                    for result in quotes_resp["results"]:
+                        sym = result.get("symbol")
+                        if sym:
+                            data = result.get("data", result)
+                            quotes_map[sym] = data.get("ltp", 0)
+            except Exception as exc:
+                logger.warning(f"Vol surface quote fetch failed for {base_symbol} {expiry}: {exc}")
 
-            quotes_map = {}
-            if success_q and "results" in quotes_resp:
-                for result in quotes_resp["results"]:
-                    sym = result.get("symbol")
-                    if sym:
-                        data = result.get("data", result)
-                        quotes_map[sym] = data.get("ltp", 0)
-
-            # Compute IV for each strike
-            iv_row = []
+            iv_row: list[float | None] = []
             for strike in common_strikes:
-                if strike >= atm_strike:
-                    sym = _build_sym(base_symbol, expiry, strike, "CE")
-                else:
-                    sym = _build_sym(base_symbol, expiry, strike, "PE")
-
+                opt_type = "CE" if strike >= atm_strike else "PE"
+                sym = _build_sym(base_symbol, expiry, strike, opt_type)
                 option_ltp = quotes_map.get(sym, 0)
-
                 if not option_ltp or option_ltp <= 0:
                     iv_row.append(None)
                     continue
-
                 try:
                     ok, greeks_resp, _ = calculate_greeks(
                         option_symbol=sym,
@@ -232,17 +300,21 @@ def get_vol_surface_data(
                 except Exception:
                     iv_row.append(None)
 
-            surface.append(iv_row)
-
-            # Compute DTE from parsed symbol
             try:
                 test_sym = _build_sym(base_symbol, expiry, common_strikes[0], "CE")
                 _, expiry_dt, _, _ = parse_option_symbol(test_sym, options_exchange)
-                from datetime import datetime
                 dte = max(0, (expiry_dt - datetime.now()).total_seconds() / 86400)
-                expiry_info.append({"date": expiry, "dte": round(dte, 1)})
+                info = {"date": expiry, "dte": round(dte, 1)}
             except Exception:
-                expiry_info.append({"date": expiry, "dte": 0})
+                info = {"date": expiry, "dte": 0}
+            return iv_row, info
+
+        workers = min(4, len(expiry_strike_data))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            row_results = list(pool.map(_fetch_expiry_row, expiry_strike_data))
+
+        surface = [r[0] for r in row_results]
+        expiry_info = [r[1] for r in row_results]
 
         return True, {
             "status": "success",

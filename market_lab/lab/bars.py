@@ -63,11 +63,11 @@ def download(sym, tf):
     except Exception:
         pass
 
-    # 2. Try Shoonya API if connected
+    # 2. Try Shoonya API (skip Fyers for bulk Nifty-500 downloads to preserve daily quota)
     try:
         from market_lab import shoonya_bridge as SB
 
-        sdf = SB.fetch_history(sym, tf)
+        sdf = SB.fetch_history(sym, tf, allow_fyers=False)
         if sdf is not None and len(sdf) >= 20:
             sdf = sdf.copy()
             sdf.index = sdf.index.tz_convert(M.IST)

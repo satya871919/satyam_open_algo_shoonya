@@ -178,6 +178,8 @@ export default function StraddleChart() {
   const tooltipRef = useRef<HTMLDivElement | null>(null)
   const chartDataRef = useRef<StraddleChartData | null>(null)
   const seriesDataMapRef = useRef<Map<number, StraddleDataPoint>>(new Map())
+  const responseCacheRef = useRef<Map<string, { data: StraddleChartData; ts: number }>>(new Map())
+  const reqSeqRef = useRef(0)
 
   // Re-sync exchange when broker capabilities load asynchronously
   useEffect(() => {
@@ -481,16 +483,32 @@ export default function StraddleChart() {
 
   const loadData = useCallback(async () => {
     if (!selectedExpiry) return
+    const expiryApi = convertExpiryForAPI(selectedExpiry)
+    const daysNum = parseInt(selectedDays, 10)
+    const cacheKey = `${selectedExchange}:${selectedUnderlying}:${expiryApi}:${selectedInterval}:${daysNum}`
+    const cached = responseCacheRef.current.get(cacheKey)
+    if (cached && Date.now() - cached.ts < 30_000) {
+      reqSeqRef.current += 1
+      chartDataRef.current = cached.data
+      setChartData(cached.data)
+      applyDataToChart(cached.data)
+      setIsLoading(false)
+      return
+    }
+
+    const seq = ++reqSeqRef.current
     setIsLoading(true)
     try {
       const res = await straddleChartApi.getStraddleData({
         underlying: selectedUnderlying,
         exchange: selectedExchange,
-        expiry_date: convertExpiryForAPI(selectedExpiry),
+        expiry_date: expiryApi,
         interval: selectedInterval,
-        days: parseInt(selectedDays, 10),
+        days: daysNum,
       })
+      if (seq !== reqSeqRef.current) return
       if (res.status === 'success' && res.data) {
+        responseCacheRef.current.set(cacheKey, { data: res.data, ts: Date.now() })
         chartDataRef.current = res.data
         setChartData(res.data)
         applyDataToChart(res.data)
@@ -498,9 +516,12 @@ export default function StraddleChart() {
         showToast.error(res.message || 'Failed to load straddle data', 'positions')
       }
     } catch (error) {
+      if (seq !== reqSeqRef.current) return
       showToast.error(serverSentence(error, 'Failed to fetch straddle data'), 'positions')
     } finally {
-      setIsLoading(false)
+      if (seq === reqSeqRef.current) {
+        setIsLoading(false)
+      }
     }
   }, [
     selectedExpiry,

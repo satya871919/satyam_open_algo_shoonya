@@ -8,14 +8,19 @@ then looks up the corresponding CE and PE option prices to compute:
 - Synthetic Future = Strike + CE - PE
 """
 
-from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
+import copy
+from datetime import datetime
+import hashlib
+import threading
+import time
+from typing import Any
 
 import pandas as pd
 import pytz
 
 from database.token_db_enhanced import fno_search_symbols
 from services.history_service import get_history
-from services.option_greeks_service import parse_option_symbol
 from services.option_symbol_service import (
     NO_SPOT_EXCHANGES,
     construct_crypto_option_symbol,
@@ -25,7 +30,6 @@ from services.option_symbol_service import (
     get_option_exchange,
     resolve_underlying_quote,
 )
-from services.quotes_service import get_quotes
 from services.strategy_chart_service import (
     _cap_last_n_trading_dates,
     _resolve_trading_window,
@@ -34,6 +38,18 @@ from utils.constants import CRYPTO_EXCHANGES, INSTRUMENT_PERPFUT
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+_CACHE_LOCK = threading.Lock()
+_STRADDLE_CACHE: dict[tuple, tuple[float, float, dict[str, Any], int]] = {}
+_STRADDLE_INFLIGHT: dict[tuple, threading.Event] = {}
+_LEG_CACHE: dict[tuple, tuple[float, float, dict[Any, float]]] = {}
+
+
+def _cache_ttl_sec(now_ist: datetime) -> float:
+    """Use a short TTL during IST market hours and longer TTL when closed."""
+    if now_ist.weekday() < 5 and (9, 0) <= (now_ist.hour, now_ist.minute) <= (23, 30):
+        return 30.0
+    return 300.0
 
 # Index symbols that need NSE_INDEX/BSE_INDEX for quotes
 NSE_INDEX_SYMBOLS = {
@@ -127,11 +143,84 @@ def get_straddle_chart_data(
     Returns:
         Tuple of (success, response_dict, status_code)
     """
+    ist = pytz.timezone("Asia/Kolkata")
+    now_ist = datetime.now(ist)
+    key_hash = hashlib.sha256((api_key or "").encode()).hexdigest()
+    days_int = max(1, int(days))
+    cache_key = (
+        key_hash,
+        (underlying or "").strip().upper(),
+        (exchange or "").strip().upper(),
+        (expiry_date or "").strip().upper(),
+        (interval or "").strip(),
+        days_int,
+    )
+
+    is_leader = False
+    inflight_event: threading.Event | None = None
+    now_mono = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _STRADDLE_CACHE.get(cache_key)
+        if cached and (now_mono - cached[0]) < cached[1]:
+            return True, copy.deepcopy(cached[2]), cached[3]
+        inflight_event = _STRADDLE_INFLIGHT.get(cache_key)
+        if inflight_event is None:
+            inflight_event = threading.Event()
+            _STRADDLE_INFLIGHT[cache_key] = inflight_event
+            is_leader = True
+
+    if not is_leader and inflight_event is not None:
+        inflight_event.wait(timeout=45.0)
+        with _CACHE_LOCK:
+            cached = _STRADDLE_CACHE.get(cache_key)
+            if cached:
+                return True, copy.deepcopy(cached[2]), cached[3]
+
     try:
-        ist = pytz.timezone("Asia/Kolkata")
-        # Generous calendar window; the returned series is post-filtered to
-        # the last N distinct trading dates that actually have data. Works
-        # even at 02:16 IST when today has no candles yet.
+        success, response_dict, status_code = _compute_straddle_chart_data(
+            underlying=underlying,
+            exchange=exchange,
+            expiry_date=expiry_date,
+            interval=interval,
+            api_key=api_key,
+            key_hash=key_hash,
+            days=days_int,
+            ist=ist,
+            now_ist=now_ist,
+        )
+        if success and status_code == 200:
+            ttl = _cache_ttl_sec(now_ist)
+            done_mono = time.monotonic()
+            with _CACHE_LOCK:
+                if len(_STRADDLE_CACHE) > 64:
+                    expired = [k for k, v in _STRADDLE_CACHE.items() if (done_mono - v[0]) >= v[1]]
+                    for k in expired:
+                        _STRADDLE_CACHE.pop(k, None)
+                _STRADDLE_CACHE[cache_key] = (done_mono, ttl, copy.deepcopy(response_dict), status_code)
+        return success, response_dict, status_code
+    finally:
+        if is_leader and inflight_event is not None:
+            with _CACHE_LOCK:
+                _STRADDLE_INFLIGHT.pop(cache_key, None)
+                inflight_event.set()
+
+
+def _compute_straddle_chart_data(
+    underlying,
+    exchange,
+    expiry_date,
+    interval,
+    api_key,
+    key_hash,
+    days,
+    ist,
+    now_ist,
+):
+    """Uncached Dynamic ATM Straddle calculation with trimmed window and parallel leg fetches."""
+    try:
+        # Generous calendar window for underlying discovery; we immediately trim
+        # to the last `days` distinct trading dates BEFORE fetching any option
+        # legs so we never waste broker calls on discarded older days/strikes.
         start_date_str, end_date_str = _resolve_trading_window(days, ist)
 
         # Step 1: Determine exchanges
@@ -212,78 +301,105 @@ def get_straddle_chart_data(
         if df_underlying is None:
             return False, {"status": "error", "message": "Failed to parse underlying timestamps"}, 500
 
-        # Step 4: For each candle, compute ATM strike
-        atm_per_row = []
-        for ts, row in df_underlying.iterrows():
-            close_price = float(row["close"])
-            atm = find_atm_strike_from_actual(close_price, available_strikes)
-            atm_per_row.append(atm)
+        # Trim underlying to the last N distinct IST trading dates BEFORE
+        # picking ATM strikes or calling option history — dramatically cuts
+        # both the number of option contracts fetched and per-contract payload.
+        if days > 0 and not df_underlying.empty:
+            date_series = df_underlying.index.date
+            unique_dates = sorted(set(date_series))
+            if len(unique_dates) > days:
+                keep_dates = set(unique_dates[-days:])
+                df_underlying = df_underlying[[d in keep_dates for d in date_series]]
 
-        df_underlying["atm_strike"] = atm_per_row
+        opt_start_date = df_underlying.index[0].strftime("%Y-%m-%d")
+        opt_end_date = df_underlying.index[-1].strftime("%Y-%m-%d")
+
+        # Step 4: For each candle, compute ATM strike (fast list iteration)
+        u_times = df_underlying.index.tolist()
+        u_closes = df_underlying["close"].astype(float).tolist()
+        atm_per_row = [
+            find_atm_strike_from_actual(close_price, available_strikes)
+            for close_price in u_closes
+        ]
 
         # Step 5: Collect unique ATM strikes
-        unique_strikes = set(s for s in atm_per_row if s is not None)
+        unique_strikes = sorted(set(s for s in atm_per_row if s is not None))
         if not unique_strikes:
             return False, {"status": "error", "message": "Could not determine any ATM strikes"}, 400
 
-        logger.debug(f"Straddle chart: {len(unique_strikes)} unique ATM strikes for {base_symbol}: {sorted(unique_strikes)}")
+        logger.debug(
+            f"Straddle chart: {len(unique_strikes)} unique ATM strikes for {base_symbol} "
+            f"({opt_start_date}..{opt_end_date}): {unique_strikes}"
+        )
 
-        # Step 6: For each unique strike, fetch CE and PE history
-        # Build lookup: {strike: {timestamp: {ce_close, pe_close}}}
-        strike_data = {}
+        # Step 6: Fetch CE and PE option histories with caching and bounded concurrency.
+        ttl = _cache_ttl_sec(now_ist)
+        _build_sym = (
+            construct_crypto_option_symbol
+            if exchange.upper() in CRYPTO_EXCHANGES
+            else construct_option_symbol
+        )
+        strike_data: dict[Any, dict[str, dict[Any, float]]] = {
+            s: {"ce": {}, "pe": {}} for s in unique_strikes
+        }
+        leg_tasks: list[tuple[Any, str, str]] = []
+        now_mono = time.monotonic()
+        with _CACHE_LOCK:
+            for strike in unique_strikes:
+                for side_key, opt_type in (("ce", "CE"), ("pe", "PE")):
+                    opt_sym = _build_sym(base_symbol, expiry_date.upper(), strike, opt_type)
+                    leg_key = (key_hash, opt_sym, options_exchange, interval, opt_start_date, opt_end_date)
+                    cached_leg = _LEG_CACHE.get(leg_key)
+                    if cached_leg and (now_mono - cached_leg[0]) < cached_leg[1]:
+                        strike_data[strike][side_key] = cached_leg[2]
+                    else:
+                        leg_tasks.append((strike, side_key, opt_sym))
 
-        _build_sym = construct_crypto_option_symbol if exchange.upper() in CRYPTO_EXCHANGES else construct_option_symbol
-        for strike in sorted(unique_strikes):
-            ce_symbol = _build_sym(base_symbol, expiry_date.upper(), strike, "CE")
-            pe_symbol = _build_sym(base_symbol, expiry_date.upper(), strike, "PE")
-
-            # Fetch CE history
-            success_ce, resp_ce, _ = get_history(
-                symbol=ce_symbol,
+        def _fetch_leg(task: tuple[Any, str, str]) -> tuple[Any, str, str, dict[Any, float]]:
+            strike, side_key, opt_sym = task
+            lookup: dict[Any, float] = {}
+            ok, resp, _ = get_history(
+                symbol=opt_sym,
                 exchange=options_exchange,
                 interval=interval,
-                start_date=start_date_str,
-                end_date=end_date_str,
+                start_date=opt_start_date,
+                end_date=opt_end_date,
                 api_key=api_key,
             )
+            if ok:
+                df_leg = pd.DataFrame(resp.get("data", []))
+                if not df_leg.empty:
+                    df_leg = _convert_timestamp_to_ist(df_leg)
+                    if df_leg is not None:
+                        lookup = dict(zip(df_leg.index.tolist(), df_leg["close"].astype(float).tolist()))
+            return strike, side_key, opt_sym, lookup
 
-            # Fetch PE history
-            success_pe, resp_pe, _ = get_history(
-                symbol=pe_symbol,
-                exchange=options_exchange,
-                interval=interval,
-                start_date=start_date_str,
-                end_date=end_date_str,
-                api_key=api_key,
-            )
-
-            ce_lookup = {}
-            pe_lookup = {}
-
-            if success_ce:
-                df_ce = pd.DataFrame(resp_ce.get("data", []))
-                if not df_ce.empty:
-                    df_ce = _convert_timestamp_to_ist(df_ce)
-                    if df_ce is not None:
-                        for ts, row in df_ce.iterrows():
-                            ce_lookup[ts] = float(row["close"])
-
-            if success_pe:
-                df_pe = pd.DataFrame(resp_pe.get("data", []))
-                if not df_pe.empty:
-                    df_pe = _convert_timestamp_to_ist(df_pe)
-                    if df_pe is not None:
-                        for ts, row in df_pe.iterrows():
-                            pe_lookup[ts] = float(row["close"])
-
-            strike_data[strike] = {"ce": ce_lookup, "pe": pe_lookup}
+        if leg_tasks:
+            workers = min(3, len(leg_tasks))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(_fetch_leg, leg_tasks))
+            done_mono = time.monotonic()
+            with _CACHE_LOCK:
+                if len(_LEG_CACHE) > 256:
+                    expired = [k for k, v in _LEG_CACHE.items() if (done_mono - v[0]) >= v[1]]
+                    for k in expired:
+                        _LEG_CACHE.pop(k, None)
+                for strike, side_key, opt_sym, lookup in results:
+                    strike_data[strike][side_key] = lookup
+                    if lookup:
+                        leg_key = (
+                            key_hash,
+                            opt_sym,
+                            options_exchange,
+                            interval,
+                            opt_start_date,
+                            opt_end_date,
+                        )
+                        _LEG_CACHE[leg_key] = (done_mono, ttl, lookup)
 
         # Step 7: Merge — walk underlying candles, pick CE/PE from the correct strike
         series = []
-        for ts, row in df_underlying.iterrows():
-            spot = float(row["close"])
-            atm_strike = row["atm_strike"]
-
+        for ts, spot, atm_strike in zip(u_times, u_closes, atm_per_row):
             if atm_strike is None or atm_strike not in strike_data:
                 continue
 
@@ -319,19 +435,11 @@ def get_straddle_chart_data(
                 404,
             )
 
-        # Trim to the last N distinct trading dates that actually returned
-        # candles. Market-agnostic: counts real data, not hardcoded session
-        # times, so late-night / pre-market / holiday queries still yield
-        # exactly N days when data is available.
+        # Safety cap to ensure strictly N distinct trading dates
         series = _cap_last_n_trading_dates(series, days, ist)
 
-        # Get current LTP for display
-        success_q, quote_resp, _ = get_quotes(
-            symbol=underlying_quote_symbol,
-            exchange=quote_exchange,
-            api_key=api_key,
-        )
-        underlying_ltp = quote_resp.get("data", {}).get("ltp", 0) if success_q else 0
+        # Reuse latest underlying candle close to save an extra broker quotes call.
+        underlying_ltp = round(u_closes[-1], 2) if u_closes else 0
 
         # Calculate days to expiry from the expiry date
         days_to_expiry = _calculate_days_to_expiry(expiry_date)

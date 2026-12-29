@@ -14,7 +14,8 @@ import hashlib
 import json
 import threading
 import time
-from datetime import UTC, datetime, timedelta
+from collections import deque
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -25,11 +26,41 @@ from utils.logging import get_logger
 
 logger = get_logger(__name__)
 
+_IST = timezone(timedelta(hours=5, minutes=30))
 _CACHE_DIR = Path("market_lab/data/fyers_cache")
+_QUOTA_PATH = Path("keys/fyers_quota_state.json")
 _CACHE_LOCK = threading.Lock()
 _FYERS_RATE_LOCK = threading.Lock()
+_FYERS_QUOTA_LOCK = threading.Lock()
 _LAST_FYERS_CALL = 0.0
-_MIN_FYERS_INTERVAL = 0.25  # 4 req/sec ceiling
+_MIN_FYERS_INTERVAL = 0.25  # 4 req/sec ceiling (Standard limit: 5 req/sec)
+_FYERS_BACKOFF_UNTIL = 0.0
+
+# Fyers v3 Standard Data API limits: 5 req/sec, 50 req/min, 5,000 req/day.
+# Keep safe headroom so we never trigger the >3/day per-minute block and always
+# leave reserve capacity for Option Chain / OI Profile / backup quotes.
+_FYERS_MAX_PER_MIN = 40
+_FYERS_DAILY_LIMIT = 5000
+_FYERS_HISTORY_DAILY_CAP = 4200
+_FYERS_TOTAL_SOFT_CAP = 4900
+_FYERS_MIN_CALL_TIMES: deque[float] = deque()
+_FYERS_QUOTA_DATE: str = ""
+_FYERS_QUOTA_COUNT: int = 0
+
+_FYERS_ELIGIBLE_EXCHANGES = frozenset({"NSE", "BSE", "NSE_INDEX", "BSE_INDEX"})
+_FYERS_MAX_SPAN_DAYS: dict[str, int] = {
+    "1": 15,
+    "3": 15,
+    "5": 60,
+    "10": 60,
+    "15": 60,
+    "30": 60,
+    "45": 60,
+    "60": 180,
+    "120": 180,
+    "240": 180,
+    "D": 400,
+}
 
 _FYERS_INDEX_MAP: dict[str, str] = {
     "NIFTY": "NSE:NIFTY50-INDEX",
@@ -85,6 +116,139 @@ def to_fyers_symbol(symbol: str, exchange: str = "NSE") -> str:
     return f"{exch}:{sym}"
 
 
+def _today_ist() -> datetime:
+    return datetime.now(_IST)
+
+
+def _is_market_hours_ist(now_ist: datetime | None = None) -> bool:
+    dt = now_ist or _today_ist()
+    if dt.weekday() >= 5:
+        return False
+    mins = dt.hour * 60 + dt.minute
+    return (9 * 60 + 15) <= mins <= (15 * 60 + 35)
+
+
+def _load_quota_state_unlocked(today_str: str) -> None:
+    global _FYERS_QUOTA_DATE, _FYERS_QUOTA_COUNT
+    if _FYERS_QUOTA_DATE == today_str:
+        return
+    _FYERS_QUOTA_DATE = today_str
+    _FYERS_QUOTA_COUNT = 0
+    if not _QUOTA_PATH.is_file():
+        return
+    try:
+        raw = json.loads(_QUOTA_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and raw.get("date") == today_str:
+            _FYERS_QUOTA_COUNT = max(0, int(raw.get("count") or 0))
+    except Exception:
+        pass
+
+
+def _save_quota_state_unlocked() -> None:
+    try:
+        _QUOTA_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _QUOTA_PATH.write_text(
+            json.dumps({"date": _FYERS_QUOTA_DATE, "count": _FYERS_QUOTA_COUNT}),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def _reserve_fyers_slot(*, is_history: bool = True) -> bool:
+    """Non-blocking per-minute & daily budget check before calling Fyers Data API."""
+    global _FYERS_QUOTA_COUNT
+    now_mono = time.monotonic()
+    if now_mono < _FYERS_BACKOFF_UNTIL:
+        return False
+
+    today_str = _today_ist().strftime("%Y-%m-%d")
+    cap = _FYERS_HISTORY_DAILY_CAP if is_history else _FYERS_TOTAL_SOFT_CAP
+    with _FYERS_QUOTA_LOCK:
+        _load_quota_state_unlocked(today_str)
+        if _FYERS_QUOTA_COUNT >= cap:
+            return False
+
+        cutoff = now_mono - 60.0
+        while _FYERS_MIN_CALL_TIMES and _FYERS_MIN_CALL_TIMES[0] < cutoff:
+            _FYERS_MIN_CALL_TIMES.popleft()
+        if len(_FYERS_MIN_CALL_TIMES) >= _FYERS_MAX_PER_MIN:
+            return False
+
+        _FYERS_MIN_CALL_TIMES.append(now_mono)
+        _FYERS_QUOTA_COUNT += 1
+        _save_quota_state_unlocked()
+        return True
+
+
+def _handle_fyers_error_response(resp: Any, context: str) -> None:
+    global _FYERS_BACKOFF_UNTIL
+    if not isinstance(resp, dict):
+        return
+    code = resp.get("code")
+    msg = str(resp.get("message", "") or "").lower()
+    if code in (-360, 429) or "limit" in msg:
+        is_daily = "requests/day" in msg or "5,000" in msg
+        wait_sec = 1800.0 if is_daily else 60.0
+        _FYERS_BACKOFF_UNTIL = max(_FYERS_BACKOFF_UNTIL, time.monotonic() + wait_sec)
+        logger.warning(
+            "Fyers %s rate-limited (backing off %.0fs, falling back to Shoonya): %s",
+            context,
+            wait_sec,
+            msg,
+        )
+
+
+def get_fyers_quota_status() -> dict[str, Any]:
+    """Return live Fyers quota usage snapshot for diagnostics/UI."""
+    now_mono = time.monotonic()
+    today_str = _today_ist().strftime("%Y-%m-%d")
+    with _FYERS_QUOTA_LOCK:
+        _load_quota_state_unlocked(today_str)
+        cutoff = now_mono - 60.0
+        while _FYERS_MIN_CALL_TIMES and _FYERS_MIN_CALL_TIMES[0] < cutoff:
+            _FYERS_MIN_CALL_TIMES.popleft()
+        used = _FYERS_QUOTA_COUNT
+        per_min = len(_FYERS_MIN_CALL_TIMES)
+    backoff_left = max(0.0, _FYERS_BACKOFF_UNTIL - now_mono)
+    return {
+        "date": today_str,
+        "used": used,
+        "history_soft_cap": _FYERS_HISTORY_DAILY_CAP,
+        "daily_limit": _FYERS_DAILY_LIMIT,
+        "remaining_history": max(0, _FYERS_HISTORY_DAILY_CAP - used),
+        "per_min_used": per_min,
+        "per_min_limit": _FYERS_MAX_PER_MIN,
+        "backing_off": backoff_left > 0,
+        "backoff_sec": round(backoff_left),
+    }
+
+
+def _is_fyers_eligible_history(
+    symbol: str, exchange: str, interval: str, start_date: str, end_date: str
+) -> bool:
+    """Only route spot equities/indices with small-to-medium lookbacks to Fyers."""
+    exch = (exchange or "NSE").strip().upper()
+    sym = (symbol or "").strip().upper()
+    if ":" not in sym and not sym.endswith(".NS") and exch not in _FYERS_ELIGIBLE_EXCHANGES:
+        return False
+
+    fyers_res = _FYERS_INTERVAL_MAP.get(interval)
+    if not fyers_res:
+        return False
+
+    max_days = _FYERS_MAX_SPAN_DAYS.get(fyers_res)
+    if max_days is not None:
+        try:
+            d0 = datetime.strptime(str(start_date)[:10], "%Y-%m-%d")
+            d1 = datetime.strptime(str(end_date)[:10], "%Y-%m-%d")
+            if (d1 - d0).days > max_days:
+                return False
+        except Exception:
+            pass
+    return True
+
+
 def _throttle_fyers() -> None:
     global _LAST_FYERS_CALL
     with _FYERS_RATE_LOCK:
@@ -101,12 +265,18 @@ def _cache_key(symbol: str, exchange: str, interval: str, start_date: str, end_d
     return _CACHE_DIR / f"{digest}.json"
 
 
-def _cache_ttl_seconds(interval: str) -> int:
+def _cache_ttl_seconds(interval: str, end_date: str = "") -> int:
+    now_ist = _today_ist()
+    today_str = now_ist.strftime("%Y-%m-%d")
+    if end_date and str(end_date)[:10] < today_str:
+        return 86400  # Past closed sessions never change
+    if not _is_market_hours_ist(now_ist):
+        return 21600  # 6h cache after close / weekends
     if interval in ("D", "1d", "W", "M"):
         return 3600
-    if interval in ("1h", "60m", "30m"):
-        return 300
-    return 60
+    if interval in ("30m", "1h", "60m", "2h", "4h"):
+        return 600
+    return 120
 
 
 def _read_history_cache(
@@ -115,7 +285,7 @@ def _read_history_cache(
     path = _cache_key(symbol, exchange, interval, start_date, end_date)
     if not path.is_file():
         return None
-    ttl = _cache_ttl_seconds(interval)
+    ttl = _cache_ttl_seconds(interval, end_date)
     with _CACHE_LOCK:
         try:
             age = time.time() - path.stat().st_mtime
@@ -176,6 +346,7 @@ def get_dual_broker_status() -> dict[str, Any]:
     return {
         "fyers": fyers,
         "fyers_data": "Connected" if fyers["connected"] else "Disconnected",
+        "fyers_quota": get_fyers_quota_status(),
         "shoonya": {
             "logged_in": shoonya_logged_in,
             "status": "Logged In" if shoonya_logged_in else "Pending",
@@ -188,17 +359,23 @@ def get_dual_broker_status() -> dict[str, Any]:
 def _fetch_fyers_history(
     symbol: str, exchange: str, interval: str, start_date: str, end_date: str
 ) -> list[dict[str, Any]] | None:
-    client = get_fyers_client()
-    if client is None:
+    if not _is_fyers_eligible_history(symbol, exchange, interval, start_date, end_date):
         return None
 
-    fyers_res = _FYERS_INTERVAL_MAP.get(interval)
-    if not fyers_res:
+    client = get_fyers_client()
+    if client is None:
         return None
 
     cached = _read_history_cache(symbol, exchange, interval, start_date, end_date)
     if cached is not None:
         return cached
+
+    fyers_res = _FYERS_INTERVAL_MAP.get(interval)
+    if not fyers_res:
+        return None
+
+    if not _reserve_fyers_slot(is_history=True):
+        return None
 
     fyers_sym = to_fyers_symbol(symbol, exchange)
     _throttle_fyers()
@@ -214,6 +391,7 @@ def _fetch_fyers_history(
             }
         )
         if not isinstance(resp, dict) or resp.get("s") != "ok":
+            _handle_fyers_error_response(resp, "history")
             return None
         candles = resp.get("candles") or []
         if not candles:
@@ -249,17 +427,24 @@ def get_hybrid_history(
     auth_token: str | None = None,
     feed_token: str | None = None,
     broker: str | None = None,
+    allow_fyers: bool = True,
 ) -> tuple[bool, dict[str, Any], int]:
-    """Fetch OHLCV history with Fyers v3 primary and Shoonya fallback."""
-    fyers_records = _fetch_fyers_history(symbol, exchange, interval, start_date, end_date)
-    if fyers_records:
-        return (
-            True,
-            {"status": "success", "source": "fyers", "data": fyers_records},
-            200,
-        )
+    """Fetch OHLCV history with budget-aware Fyers v3 primary and Shoonya fallback.
 
-    # Fallback to Shoonya
+    Fyers is used for cash equities & indices with small/medium lookbacks when
+    ``allow_fyers=True`` and quota headroom remains. Derivatives (NFO/BFO/etc.),
+    background bulk downloads, and large intraday spans go straight to Shoonya.
+    """
+    if allow_fyers:
+        fyers_records = _fetch_fyers_history(symbol, exchange, interval, start_date, end_date)
+        if fyers_records:
+            return (
+                True,
+                {"status": "success", "source": "fyers", "data": fyers_records},
+                200,
+            )
+
+    # Fallback / direct route to Shoonya
     if not auth_token or not broker:
         auth_token, feed_token, broker = get_shoonya_session_credentials()
     if auth_token and broker:
@@ -282,28 +467,38 @@ def get_hybrid_history(
     )
 
 
-def get_hybrid_history_df(
+def get_hybrid_history_df_with_source(
     symbol: str,
     exchange: str = "NSE",
     interval: str = "5m",
     lookback_days: int = 30,
-) -> pd.DataFrame | None:
-    """Return OHLCV DataFrame (UTC DatetimeIndex) using Fyers primary + Shoonya fallback."""
+    *,
+    allow_fyers: bool = True,
+) -> tuple[pd.DataFrame | None, str | None]:
+    """Return ``(df, source)`` (UTC DatetimeIndex) using Fyers primary + Shoonya fallback."""
     now_utc = datetime.now(UTC)
     end_date = now_utc.strftime("%Y-%m-%d")
     start_date = (now_utc - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
 
-    ok, payload, _ = get_hybrid_history(symbol, exchange, interval, start_date, end_date)
+    ok, payload, _ = get_hybrid_history(
+        symbol,
+        exchange,
+        interval,
+        start_date,
+        end_date,
+        allow_fyers=allow_fyers,
+    )
     if not ok or payload.get("status") != "success":
-        return None
+        return None, None
 
     rows = payload.get("data") or []
     if not rows:
-        return None
+        return None, None
 
+    source = str(payload.get("source") or "shoonya")
     df = pd.DataFrame(rows)
     if "timestamp" not in df.columns or "close" not in df.columns:
-        return None
+        return None, None
 
     df["timestamp"] = pd.to_datetime(df["timestamp"], unit="s", utc=True)
     df = df.set_index("timestamp").sort_index()
@@ -313,7 +508,26 @@ def get_hybrid_history_df(
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df = df.dropna(subset=["open", "high", "low", "close"])
     df["volume"] = df["volume"].fillna(0)
-    return df[["open", "high", "low", "close", "volume"]]
+    return df[["open", "high", "low", "close", "volume"]], source
+
+
+def get_hybrid_history_df(
+    symbol: str,
+    exchange: str = "NSE",
+    interval: str = "5m",
+    lookback_days: int = 30,
+    *,
+    allow_fyers: bool = True,
+) -> pd.DataFrame | None:
+    """Return OHLCV DataFrame (UTC DatetimeIndex) using Fyers primary + Shoonya fallback."""
+    df, _ = get_hybrid_history_df_with_source(
+        symbol=symbol,
+        exchange=exchange,
+        interval=interval,
+        lookback_days=lookback_days,
+        allow_fyers=allow_fyers,
+    )
+    return df
 
 
 def get_hybrid_quote(symbol: str, exchange: str = "NSE") -> dict[str, Any] | None:
@@ -347,15 +561,19 @@ def get_hybrid_quote(symbol: str, exchange: str = "NSE") -> dict[str, Any] | Non
         except Exception as exc:
             logger.debug(f"Shoonya quote failed for {exchange}:{symbol}: {exc}")
 
-    # Backup: Fyers v3 quotes
+    # Backup: Fyers v3 quotes (shares global backoff/quota guard)
+    exch_up = (exchange or "NSE").strip().upper()
+    if exch_up not in _FYERS_ELIGIBLE_EXCHANGES:
+        return None
     client = get_fyers_client()
-    if client is None:
+    if client is None or not _reserve_fyers_slot(is_history=False):
         return None
     fyers_sym = to_fyers_symbol(symbol, exchange)
     _throttle_fyers()
     try:
         resp = client.quotes({"symbols": fyers_sym})
         if not isinstance(resp, dict) or resp.get("s") != "ok":
+            _handle_fyers_error_response(resp, "quotes")
             return None
         items = resp.get("d") or []
         if not items:
@@ -428,8 +646,12 @@ def get_hybrid_multiquotes(
         except Exception as exc:
             logger.debug(f"Shoonya multiquotes failed: {exc}")
 
-    # 2. Fyers v3 fill/backup for any missing items (chunks of 50)
-    missing = [(s.upper(), e.upper()) for s, e in items if (s.upper(), e.upper()) not in out]
+    # 2. Fyers v3 fill/backup for any missing spot/index items (chunks of 50)
+    missing = [
+        (s.upper(), e.upper())
+        for s, e in items
+        if (s.upper(), e.upper()) not in out and e.upper() in _FYERS_ELIGIBLE_EXCHANGES
+    ]
     if missing:
         client = get_fyers_client()
         if client is not None:
@@ -440,12 +662,15 @@ def get_hybrid_multiquotes(
                 fyers_to_oa[fs] = (sym, exch)
                 fyers_syms.append(fs)
             for i in range(0, len(fyers_syms), 50):
+                if not _reserve_fyers_slot(is_history=False):
+                    break
                 batch = fyers_syms[i : i + 50]
                 _throttle_fyers()
                 try:
                     resp = client.quotes({"symbols": ",".join(batch)})
                     if not isinstance(resp, dict) or resp.get("s") != "ok":
-                        continue
+                        _handle_fyers_error_response(resp, "multiquotes")
+                        break
                     for entry in resp.get("d") or []:
                         v = entry.get("v") or {}
                         ltp = float(v.get("lp") or 0)

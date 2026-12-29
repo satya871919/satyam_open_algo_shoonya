@@ -93,6 +93,7 @@ def status() -> dict[str, Any]:
         "broker": "shoonya" if shoonya_ok else ("fyers" if fyers_ok else None),
         "source": src,
         "fyers_data": dual["fyers_data"],
+        "fyers_quota": dual.get("fyers_quota"),
         "shoonya_live": dual["shoonya_live"],
     }
 
@@ -145,76 +146,67 @@ def fetch_depth(sym: str) -> dict[str, Any] | None:
 
 
 def fetch_multiquotes(syms: list[str]) -> dict[str, dict[str, Any]]:
-    """Fetch batch live quotes via OpenAlgo/Shoonya multiquotes API."""
+    """Fetch batch live quotes via Shoonya primary + Fyers v3 backup (50/call)."""
     if not syms:
         return {}
-    auth_token, feed_token, broker = get_session_credentials()
-    if not auth_token or not broker:
-        return {}
 
-    req_items = []
+    items: list[tuple[str, str]] = []
     reverse_map: dict[tuple[str, str], str] = {}
     for s in syms[:100]:
         oa_sym, oa_exch = symbol_to_openalgo(s)
-        req_items.append({"symbol": oa_sym, "exchange": oa_exch})
-        reverse_map[(oa_sym, oa_exch)] = s.upper()
+        key = (oa_sym.upper(), oa_exch.upper())
+        items.append(key)
+        reverse_map[key] = s.upper()
 
     out: dict[str, dict[str, Any]] = {}
     try:
-        from services.quotes_service import get_multiquotes_with_auth
+        from services.hybrid_data_router import get_hybrid_multiquotes
 
-        for i in range(0, len(req_items), 40):
-            chunk = req_items[i : i + 40]
-            ok, payload, _ = get_multiquotes_with_auth(
-                auth_token, feed_token, broker, chunk
-            )
-            if not ok or payload.get("status") != "success":
-                continue
-            for item in payload.get("results") or []:
-                if item.get("status") != "success":
-                    continue
-                d = item.get("data") or {}
-                ltp = float(d.get("ltp") or 0)
-                prev = float(d.get("prev_close") or 0)
-                if ltp <= 0:
-                    continue
-                orig_sym = reverse_map.get(
-                    (str(item.get("symbol") or ""), str(item.get("exchange") or "")),
-                    str(item.get("symbol") or ""),
-                )
-                if not orig_sym:
-                    continue
-                pct = round((ltp / prev - 1) * 100, 2) if prev > 0 else None
-                out[orig_sym] = {
-                    "ltp": round(ltp, 2),
-                    "prev": round(prev, 2) if prev else None,
-                    "open": d.get("open"),
-                    "high": d.get("high"),
-                    "low": d.get("low"),
-                    "volume": d.get("volume") or 0,
-                    "pct": pct,
-                    "live": True,
-                    "source": broker,
-                }
+        quotes = get_hybrid_multiquotes(items)
+        for key, q in quotes.items():
+            orig_sym = reverse_map.get(key, key[0])
+            if orig_sym:
+                out[orig_sym] = q
     except Exception as exc:
-        logger.debug("Shoonya multiquotes error: %s", exc)
+        logger.debug("Hybrid multiquotes error: %s", exc)
     return out
 
 
-def fetch_history(sym: str, tf: str = "5m", lookback_days: int | None = None) -> pd.DataFrame | None:
-    """Fetch OHLCV DataFrame (UTC DatetimeIndex) via Fyers primary + Shoonya fallback."""
+def fetch_history_with_source(
+    sym: str,
+    tf: str = "5m",
+    lookback_days: int | None = None,
+    *,
+    allow_fyers: bool = True,
+) -> tuple[pd.DataFrame | None, str | None]:
+    """Fetch ``(df, source)`` (UTC DatetimeIndex) via Fyers primary + Shoonya fallback."""
     oa_sym, oa_exch = symbol_to_openalgo(sym)
     interval, default_days = _TF_MAP.get(tf, ("5m", 30))
     days = lookback_days if lookback_days is not None else default_days
     try:
-        from services.hybrid_data_router import get_hybrid_history_df
+        from services.hybrid_data_router import get_hybrid_history_df_with_source
 
-        return get_hybrid_history_df(
+        return get_hybrid_history_df_with_source(
             symbol=oa_sym,
             exchange=oa_exch,
             interval=interval,
             lookback_days=days,
+            allow_fyers=allow_fyers,
         )
     except Exception as exc:
         logger.debug("Hybrid history error for %s (%s): %s", sym, tf, exc)
-        return None
+        return None, None
+
+
+def fetch_history(
+    sym: str,
+    tf: str = "5m",
+    lookback_days: int | None = None,
+    *,
+    allow_fyers: bool = True,
+) -> pd.DataFrame | None:
+    """Fetch OHLCV DataFrame (UTC DatetimeIndex) via Fyers primary + Shoonya fallback."""
+    df, _ = fetch_history_with_source(
+        sym, tf=tf, lookback_days=lookback_days, allow_fyers=allow_fyers
+    )
+    return df

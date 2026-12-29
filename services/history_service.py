@@ -518,6 +518,7 @@ def get_history(
             auth_token=AUTH_TOKEN,
             feed_token=FEED_TOKEN,
             broker=broker_name,
+            allow_fyers=not background,
         )
 
     # Case 2: Direct internal call with auth_token and broker
@@ -533,6 +534,7 @@ def get_history(
             auth_token=auth_token,
             feed_token=feed_token,
             broker=broker,
+            allow_fyers=not background,
         )
 
     # Case 3: Invalid parameters

@@ -62,8 +62,6 @@ interface ScreenerItem {
   _bar_low?: number
   _ha_open?: number
   _ref_close?: number
-  ai_confluence?: boolean
-  kronos_direction?: string
 }
 
 interface ScanResponse {
@@ -243,7 +241,6 @@ export default function SpScreener() {
   })
   const [sectorFilter, setSectorFilter] = useState<string>('ALL')
   const [sortBy, setSortBy] = useState<SortMode>('default')
-  const [aiConfluence, setAiConfluence] = useState<boolean>(false)
 
   useEffect(() => {
     try {
@@ -352,9 +349,8 @@ export default function SpScreener() {
             : spCfg.mode === 'custom'
               ? `&strategy=sp_bot&atr_mult=${encodeURIComponent(spCfg.atr_mult)}&atr_period=${encodeURIComponent(spCfg.atr_period)}&target_mult=${encodeURIComponent(spCfg.target_mult)}`
               : '&strategy=sp_bot'
-        const aiParam = aiConfluence ? '&ai_confluence=1' : ''
         const res = await fetch(
-          `/api/sp-screener/scan?universe=${universe}&tf=${tf}&force=${force ? '1' : '0'}&quotes=${quotesParam}${spParams}${aiParam}`,
+          `/api/sp-screener/scan?universe=${universe}&tf=${tf}&force=${force ? '1' : '0'}&quotes=${quotesParam}${spParams}`,
           { credentials: 'include' }
         )
         const json = (await res.json()) as ScanResponse
@@ -394,7 +390,7 @@ export default function SpScreener() {
         if (!silent) setLoading(false)
       }
     },
-    [universe, tf, aiConfluence]
+    [universe, tf]
   )
 
   useEffect(() => {
@@ -870,14 +866,6 @@ export default function SpScreener() {
                   <td className="py-1.5 px-2 font-bold tracking-wide">
                     <span className="inline-flex items-center gap-1.5">
                       {item.symbol}
-                      {item.ai_confluence ? (
-                        <span
-                          title={`Kronos: ${item.kronos_direction ?? ''}`}
-                          className="px-1 py-0.2 rounded bg-violet-500/20 text-violet-400 border border-violet-500/40 text-[9px] font-semibold"
-                        >
-                          AI✓
-                        </span>
-                      ) : null}
                     </span>
                   </td>
                   <td className="py-1.5 px-1.5 text-[10.5px] uppercase whitespace-nowrap">
@@ -1402,19 +1390,6 @@ export default function SpScreener() {
               ))}
             </select>
           )}
-          <button
-            type="button"
-            onClick={() => setAiConfluence((prev) => !prev)}
-            className={cn(
-              'h-6 rounded border px-2 text-[11px] font-medium transition-colors',
-              aiConfluence
-                ? 'bg-violet-500/20 text-violet-400 border-violet-500/50'
-                : 'bg-card text-muted-foreground hover:text-foreground'
-            )}
-            title="Enable Kronos AI Confluence check on top signals"
-          >
-            AI Confluence: {aiConfluence ? 'ON' : 'OFF'}
-          </button>
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as SortMode)}

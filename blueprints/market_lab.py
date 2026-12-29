@@ -574,7 +574,7 @@ def _chart(sym, tf):
     prev = None
     source = "yahoo"
 
-    sdf = SB.fetch_history(sym, tf)
+    sdf, src = SB.fetch_history_with_source(sym, tf, allow_fyers=True)
     if sdf is not None and len(sdf) >= 5:
         df = sdf
         ltp = float(df["close"].iloc[-1])
@@ -582,7 +582,7 @@ def _chart(sym, tf):
         if sq:
             ltp = sq.get("ltp") or ltp
             prev = sq.get("prev")
-        source = "shoonya"
+        source = src or "shoonya"
 
     if df is None:
         from market_lab.sm.feed import INDICES

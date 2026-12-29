@@ -29,7 +29,8 @@ export const volSurfaceApi = {
   }): Promise<VolSurfaceResponse> => {
     const response = await webClient.post<VolSurfaceResponse>(
       '/volsurface/api/surface-data',
-      params
+      params,
+      { timeout: 60_000 }
     )
     return response.data
   },

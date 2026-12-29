@@ -25,6 +25,7 @@ import {
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import Plot from '@/lib/Plot3D'
 import { serverSentence } from '@/lib/serverSentence'
+import { pickActiveExpiries } from '@/lib/trading/oiProfileIndicator'
 import { useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 
@@ -65,10 +66,11 @@ export default function VolSurface() {
   )
   const [expiries, setExpiries] = useState<string[]>([])
   const [selectedExpiries, setSelectedExpiries] = useState<string[]>([])
-  const [strikeCount, setStrikeCount] = useState('40')
+  const [strikeCount, setStrikeCount] = useState('15')
   const [surfaceData, setSurfaceData] = useState<VolSurfaceData | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const requestIdRef = useRef(0)
+  const responseCacheRef = useRef<Map<string, { data: VolSurfaceData; ts: number }>>(new Map())
 
   // Re-sync exchange when broker capabilities load asynchronously
   useEffect(() => {
@@ -140,8 +142,9 @@ export default function VolSurface() {
         if (cancelled) return
         if (response.status === 'success' && response.expiries.length > 0) {
           setExpiries(response.expiries)
-          // Auto-select first 4 expiries
-          setSelectedExpiries(response.expiries.slice(0, 4))
+          // Auto-select first 4 non-expired expiries
+          const active = pickActiveExpiries(response.expiries, selectedExchange)
+          setSelectedExpiries(active.slice(0, 4))
         }
       } catch (error) {
         if (cancelled) return
@@ -168,17 +171,29 @@ export default function VolSurface() {
   // Load surface data
   const loadData = useCallback(async () => {
     if (selectedExpiries.length === 0) return
+    const expiryApis = selectedExpiries.map(convertExpiryForAPI)
+    const strikesNum = parseInt(strikeCount, 10)
+    const cacheKey = `${selectedExchange}:${selectedUnderlying}:${expiryApis.join(',')}:${strikesNum}`
+    const cached = responseCacheRef.current.get(cacheKey)
+    if (cached && Date.now() - cached.ts < 30_000) {
+      requestIdRef.current += 1
+      setSurfaceData(cached.data)
+      setIsLoading(false)
+      return
+    }
+
     const requestId = ++requestIdRef.current
     setIsLoading(true)
     try {
       const res = await volSurfaceApi.getSurfaceData({
         underlying: selectedUnderlying,
         exchange: selectedExchange,
-        expiry_dates: selectedExpiries.map(convertExpiryForAPI),
-        strike_count: parseInt(strikeCount, 10),
+        expiry_dates: expiryApis,
+        strike_count: strikesNum,
       })
       if (requestIdRef.current !== requestId) return
       if (res.status === 'success' && res.data) {
+        responseCacheRef.current.set(cacheKey, { data: res.data, ts: Date.now() })
         setSurfaceData(res.data)
       } else {
         showToast.error(res.message || 'Failed to load vol surface')

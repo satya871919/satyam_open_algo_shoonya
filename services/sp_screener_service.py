@@ -1414,32 +1414,6 @@ def scan_universe(
         return (2, r["gap_pct"])
 
     results.sort(key=_rank)
-    if ai_confluence and results:
-        try:
-            from services.ai_engines.kronos_forecast_service import forecast_next_candle
-
-            def _eval_ai(item: dict[str, Any]) -> None:
-                sig = str(item.get("trend") or item.get("signal") or "").upper()
-                want = "BULLISH" if "BUY" in sig else ("BEARISH" if "SELL" in sig else "")
-                k_res = forecast_next_candle(
-                    symbol=item["symbol"],
-                    exchange=item["exchange"],
-                    interval=tf,
-                    lookback_days=10,
-                )
-                k_dir = k_res.get("direction", "NEUTRAL")
-                item["kronos_direction"] = k_dir
-                item["ai_confluence"] = bool(want and k_dir == want)
-
-            futs = [_SCAN_POOL.submit(_eval_ai, it) for it in results[:12]]
-            for f in as_completed(futs):
-                try:
-                    f.result()
-                except Exception:
-                    pass
-        except Exception as exc:
-            logger.debug("AI confluence enrichment skipped: %s", exc)
-
     _sync_option_holds(universe, results)
 
     if _ALERTS_ENABLED:

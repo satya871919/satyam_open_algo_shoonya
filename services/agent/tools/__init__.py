@@ -422,10 +422,7 @@ TOOLKITS: list[ToolkitSpec] = [
         attr="AIEnginesToolkit",
         surfaces=ALL_SURFACES,
         order=28,
-        description=(
-            "Kronos next-candle forecast and sandbox-only AI order placement"
-            "and sandbox-only AI paper order execution."
-        ),
+        description="Sandbox-only AI paper order execution.",
     ),
     ToolkitSpec(
         key="account",

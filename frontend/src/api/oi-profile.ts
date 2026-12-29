@@ -58,7 +58,8 @@ export const oiProfileApi = {
   }): Promise<OIProfileDataResponse> => {
     const response = await webClient.post<OIProfileDataResponse>(
       '/oiprofile/api/profile-data',
-      params
+      params,
+      { timeout: 60_000 }
     )
     return response.data
   },

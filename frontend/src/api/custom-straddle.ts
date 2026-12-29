@@ -82,7 +82,8 @@ export const customStraddleApi = {
   }): Promise<CustomStraddleResponse> => {
     const response = await webClient.post<CustomStraddleResponse>(
       '/straddlepnl/api/simulate',
-      params
+      params,
+      { timeout: 60_000 }
     )
     return response.data
   },

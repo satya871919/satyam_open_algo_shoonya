@@ -47,7 +47,8 @@ export const straddleChartApi = {
   }): Promise<StraddleChartResponse> => {
     const response = await webClient.post<StraddleChartResponse>(
       '/straddle/api/straddle-data',
-      params
+      params,
+      { timeout: 60_000 }
     )
     return response.data
   },

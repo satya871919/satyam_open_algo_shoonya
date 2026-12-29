@@ -11,7 +11,6 @@ api = Api(
 )
 
 # Import namespaces
-from .ai_engines import api as ai_engines_ns
 from .analyzer import api as analyzer_ns
 from .basket_order import api as basket_order_ns
 from .cancel_all_order import api as cancel_all_order_ns
@@ -99,7 +98,6 @@ api.add_namespace(synthetic_future_ns, path="/syntheticfuture")
 api.add_namespace(analyzer_ns, path="/analyzer")
 api.add_namespace(ping_ns, path="/ping")
 api.add_namespace(health_ns, path="/health")
-api.add_namespace(ai_engines_ns, path="/ai")
 api.add_namespace(telegram_ns, path="/telegram")
 api.add_namespace(whatsapp_ns, path="/whatsapp")
 api.add_namespace(margin_ns, path="/margin")
