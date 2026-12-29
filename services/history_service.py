@@ -1,4 +1,6 @@
+import copy
 import importlib
+import threading
 import time
 from typing import Any
 
@@ -28,6 +30,11 @@ logger = get_logger(__name__)
 _MIN_HISTORY_INTERVAL = 0.35  # 350ms between calls (~3 req/sec, evenly spaced)
 _next_history_slot: float = 0.0
 _history_slot_lock = real_threading.Lock()
+
+_HISTORY_CACHE_LOCK = threading.Lock()
+_HISTORY_CACHE_TTL_SEC = 5.0
+_HISTORY_CACHE: dict[tuple[str, str, str, str, str, str], tuple[float, dict[str, Any], int]] = {}
+_HISTORY_INFLIGHT: dict[tuple[str, str, str, str, str, str], threading.Event] = {}
 
 
 def _enforce_rate_limit(*, background: bool = False):
@@ -247,8 +254,43 @@ def get_history_with_auth(
     if not is_valid:
         return False, {"status": "error", "message": error_msg}, 400
 
+    start_date_str = start_date.isoformat() if hasattr(start_date, "isoformat") else str(start_date or "").strip()
+    end_date_str = end_date.isoformat() if hasattr(end_date, "isoformat") else str(end_date or "").strip()
+
+    cache_key = (
+        (broker or "").strip().lower(),
+        (symbol or "").strip().upper(),
+        (exchange or "").strip().upper(),
+        (interval or "").strip(),
+        start_date_str,
+        end_date_str,
+    )
+    is_leader = False
+    inflight_event: threading.Event | None = None
+    now_mono = time.monotonic()
+    with _HISTORY_CACHE_LOCK:
+        cached = _HISTORY_CACHE.get(cache_key)
+        if cached and (now_mono - cached[0]) < _HISTORY_CACHE_TTL_SEC:
+            return True, copy.deepcopy(cached[1]), cached[2]
+        inflight_event = _HISTORY_INFLIGHT.get(cache_key)
+        if inflight_event is None:
+            inflight_event = threading.Event()
+            _HISTORY_INFLIGHT[cache_key] = inflight_event
+            is_leader = True
+
+    if not is_leader and inflight_event is not None:
+        inflight_event.wait(timeout=15.0)
+        with _HISTORY_CACHE_LOCK:
+            cached = _HISTORY_CACHE.get(cache_key)
+            if cached:
+                return True, copy.deepcopy(cached[1]), cached[2]
+
     broker_module = import_broker_module(broker)
     if broker_module is None:
+        if is_leader and inflight_event is not None:
+            with _HISTORY_CACHE_LOCK:
+                _HISTORY_INFLIGHT.pop(cache_key, None)
+                inflight_event.set()
         return False, {"status": "error", "message": "Broker-specific module not found"}, 404
 
     try:
@@ -265,25 +307,41 @@ def get_history_with_auth(
             data_handler = broker_module.BrokerData(auth_token)
 
         # Call the broker's get_history method
-        df = data_handler.get_history(symbol, exchange, interval, start_date, end_date)
+        df = data_handler.get_history(symbol, exchange, interval, start_date_str, end_date_str)
 
         if not isinstance(df, pd.DataFrame):
             raise ValueError("Invalid data format returned from broker")
 
         df = _attach_index_proxy_volume(
-            df, data_handler, symbol, exchange, interval, start_date, end_date
+            df, data_handler, symbol, exchange, interval, start_date_str, end_date_str
         )
 
         # Ensure all responses include 'oi' field, set to 0 if not present
         if "oi" not in df.columns:
             df["oi"] = 0
 
-        return True, {"status": "success", "data": df.to_dict(orient="records")}, 200
+        result_payload = {"status": "success", "data": df.to_dict(orient="records")}
+        now_done = time.monotonic()
+        with _HISTORY_CACHE_LOCK:
+            if len(_HISTORY_CACHE) > 128:
+                expired = [
+                    k for k, v in _HISTORY_CACHE.items() if (now_done - v[0]) >= _HISTORY_CACHE_TTL_SEC
+                ]
+                for k in expired:
+                    _HISTORY_CACHE.pop(k, None)
+            _HISTORY_CACHE[cache_key] = (now_done, copy.deepcopy(result_payload), 200)
+
+        return True, result_payload, 200
     except BrokerBusyError as e:
         return broker_busy_result(e, f"History request for {exchange}:{symbol}")
     except Exception as e:
         logger.exception(f"Error in broker_module.get_history: {e}")
         return False, {"status": "error", "message": str(e)}, 500
+    finally:
+        if is_leader and inflight_event is not None:
+            with _HISTORY_CACHE_LOCK:
+                _HISTORY_INFLIGHT.pop(cache_key, None)
+                inflight_event.set()
 
 
 def get_history_from_db(

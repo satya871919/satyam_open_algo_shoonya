@@ -64,8 +64,6 @@ interface ScreenerItem {
   _ref_close?: number
   ai_confluence?: boolean
   kronos_direction?: string
-  ultron_trend?: string
-  ultron_score?: number | null
 }
 
 interface ScanResponse {
@@ -874,17 +872,10 @@ export default function SpScreener() {
                       {item.symbol}
                       {item.ai_confluence ? (
                         <span
-                          title={`Kronos: ${item.kronos_direction ?? ''} | Ultron: ${item.ultron_trend ?? ''} (${item.ultron_score ?? ''})`}
+                          title={`Kronos: ${item.kronos_direction ?? ''}`}
                           className="px-1 py-0.2 rounded bg-violet-500/20 text-violet-400 border border-violet-500/40 text-[9px] font-semibold"
                         >
                           AI✓
-                        </span>
-                      ) : aiConfluence && item.ultron_trend ? (
-                        <span
-                          title={`Kronos: ${item.kronos_direction ?? ''} | Ultron: ${item.ultron_trend ?? ''} (${item.ultron_score ?? ''})`}
-                          className="px-1 py-0.2 rounded bg-muted text-muted-foreground border border-border text-[9px]"
-                        >
-                          U:{item.ultron_score ?? 0}
                         </span>
                       ) : null}
                     </span>
@@ -1420,7 +1411,7 @@ export default function SpScreener() {
                 ? 'bg-violet-500/20 text-violet-400 border-violet-500/50'
                 : 'bg-card text-muted-foreground hover:text-foreground'
             )}
-            title="Enable Kronos + MWS-Ultron AI Confluence check on top signals"
+            title="Enable Kronos AI Confluence check on top signals"
           >
             AI Confluence: {aiConfluence ? 'ON' : 'OFF'}
           </button>

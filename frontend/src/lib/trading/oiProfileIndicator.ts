@@ -119,12 +119,16 @@ export const OPEN_INTEREST_DESCRIPTOR: IndicatorDescriptor = {
   },
 }
 
+export type OIChangeTrend = 'up' | 'down' | 'flat'
+
 interface StrikeBarGeometry {
   strike: number
   ceOi: number
   peOi: number
   ceChg: number
   peChg: number
+  ceTrend: OIChangeTrend
+  peTrend: OIChangeTrend
   y: number
   topY: number
   bottomY: number
@@ -312,6 +316,7 @@ class OIProfilePrimitive implements IPrimitive {
   private host: PrimitiveHost | null = null
   private chain: OptionStrike[] = []
   private oiChanges: Map<number, { ce: number; pe: number }> = new Map()
+  private oiTrends: Map<number, { ce: OIChangeTrend; pe: OIChangeTrend }> = new Map()
   private settings: OIProfileSettings = { ...DEFAULT_SETTINGS }
   private hoveredStrike: number | null = null
   private geometries: StrikeBarGeometry[] = []
@@ -336,12 +341,16 @@ class OIProfilePrimitive implements IPrimitive {
   setData(
     chain: OptionStrike[],
     settings: OIProfileSettings,
-    oiChanges?: Map<number, { ce: number; pe: number }>
+    oiChanges?: Map<number, { ce: number; pe: number }>,
+    oiTrends?: Map<number, { ce: OIChangeTrend; pe: OIChangeTrend }>
   ): void {
     this.chain = chain
     this.settings = settings
     if (oiChanges !== undefined) {
       this.oiChanges = oiChanges
+    }
+    if (oiTrends !== undefined) {
+      this.oiTrends = oiTrends
     }
     this.host?.requestUpdate()
   }
@@ -454,18 +463,39 @@ class OIProfilePrimitive implements IPrimitive {
       const chg = this.oiChanges.get(item.strike)
       const ceChg = chg?.ce ?? ((item.ce as { oi_change?: number } | null)?.oi_change ?? 0)
       const peChg = chg?.pe ?? ((item.pe as { oi_change?: number } | null)?.oi_change ?? 0)
+      const trend = this.oiTrends.get(item.strike)
+      const ceTrend: OIChangeTrend = trend?.ce ?? 'flat'
+      const peTrend: OIChangeTrend = trend?.pe ?? 'flat'
 
       if (slotH >= 8 && (ceChg !== 0 || peChg !== 0)) {
         ctx.font = '9px ui-monospace, SFMono-Regular, monospace'
         ctx.textAlign = 'right'
         ctx.textBaseline = 'middle'
         if (ceChg !== 0 && ceW > 0) {
+          const text = formatSignedOI(ceChg)
+          const textX = rightX - ceW - 4
+          const textY = y - halfBar * 0.5 - 0.5
           ctx.fillStyle = ceChg > 0 ? '#4ade80' : '#f87171'
-          ctx.fillText(formatSignedOI(ceChg), rightX - ceW - 4, y - halfBar * 0.5 - 0.5)
+          ctx.fillText(text, textX, textY)
+          if (ceTrend !== 'flat') {
+            const arrow = ceTrend === 'up' ? '▲' : '▼'
+            const tw = ctx.measureText(text).width
+            ctx.fillStyle = ceTrend === 'up' ? '#22c55e' : '#ef4444'
+            ctx.fillText(arrow, textX - tw - 2, textY)
+          }
         }
         if (peChg !== 0 && peW > 0) {
+          const text = formatSignedOI(peChg)
+          const textX = rightX - peW - 4
+          const textY = y + halfBar * 0.5 + 0.5
           ctx.fillStyle = peChg > 0 ? '#4ade80' : '#f87171'
-          ctx.fillText(formatSignedOI(peChg), rightX - peW - 4, y + halfBar * 0.5 + 0.5)
+          ctx.fillText(text, textX, textY)
+          if (peTrend !== 'flat') {
+            const arrow = peTrend === 'up' ? '▲' : '▼'
+            const tw = ctx.measureText(text).width
+            ctx.fillStyle = peTrend === 'up' ? '#22c55e' : '#ef4444'
+            ctx.fillText(arrow, textX - tw - 2, textY)
+          }
         }
       }
 
@@ -476,6 +506,8 @@ class OIProfilePrimitive implements IPrimitive {
         peOi,
         ceChg,
         peChg,
+        ceTrend,
+        peTrend,
         y,
         topY: y - halfBar - 3,
         bottomY: y + halfBar + 3,
@@ -524,6 +556,7 @@ export class OIProfileController {
       underlying: string
       expiry: string
       changes: Map<number, { ce: number; pe: number }>
+      trends: Map<number, { ce: OIChangeTrend; pe: OIChangeTrend }>
       ts: number
     }
   >()
@@ -671,7 +704,7 @@ export class OIProfileController {
       this.totalPeOi = cachedChain.totalPeOi
       this.resolvedUnderlying = cachedChain.underlying
       this.resolvedExpiry = cachedChain.expiry
-      this.primitive?.setData(this.chain, this.settings, cachedChain.changes)
+      this.primitive?.setData(this.chain, this.settings, cachedChain.changes, cachedChain.trends)
     }
     if (cachedChain && Date.now() - cachedChain.ts < OI_CHAIN_CACHE_TTL_MS) {
       return
@@ -796,6 +829,29 @@ export class OIProfileController {
         })
       }
 
+      const prevChanges = cachedChain?.changes
+      const prevTrends = cachedChain?.trends
+      const trends = new Map<number, { ce: OIChangeTrend; pe: OIChangeTrend }>()
+      for (const [strike, cur] of changes.entries()) {
+        const prev = prevChanges?.get(strike)
+        const lastTrend = prevTrends?.get(strike)
+        const ceTrend: OIChangeTrend = !prev
+          ? (lastTrend?.ce ?? 'flat')
+          : cur.ce > prev.ce
+            ? 'up'
+            : cur.ce < prev.ce
+              ? 'down'
+              : (lastTrend?.ce ?? 'flat')
+        const peTrend: OIChangeTrend = !prev
+          ? (lastTrend?.pe ?? 'flat')
+          : cur.pe > prev.pe
+            ? 'up'
+            : cur.pe < prev.pe
+              ? 'down'
+              : (lastTrend?.pe ?? 'flat')
+        trends.set(strike, { ce: ceTrend, pe: peTrend })
+      }
+
       this.chain = slicedChain
       this.totalCeOi = totalCe
       this.totalPeOi = totalPe
@@ -808,9 +864,10 @@ export class OIProfileController {
         underlying: this.resolvedUnderlying,
         expiry: this.resolvedExpiry,
         changes,
+        trends,
         ts: Date.now(),
       })
-      this.primitive?.setData(this.chain, this.settings, changes)
+      this.primitive?.setData(this.chain, this.settings, changes, trends)
 
       if (this.hoveredStrike !== null && this.primitive) {
         const plotLeft = this.attachedChart ? this.getPlotLeft(this.attachedChart) : 0
@@ -865,6 +922,18 @@ export class OIProfileController {
 
     const ceChgColor = hit.ceChg > 0 ? '#4ade80' : hit.ceChg < 0 ? '#f87171' : muted
     const peChgColor = hit.peChg > 0 ? '#4ade80' : hit.peChg < 0 ? '#f87171' : muted
+    const ceArrowHtml =
+      hit.ceTrend === 'up'
+        ? ' <span style="color:#22c55e;font-weight:700;">▲</span>'
+        : hit.ceTrend === 'down'
+          ? ' <span style="color:#ef4444;font-weight:700;">▼</span>'
+          : ''
+    const peArrowHtml =
+      hit.peTrend === 'up'
+        ? ' <span style="color:#22c55e;font-weight:700;">▲</span>'
+        : hit.peTrend === 'down'
+          ? ' <span style="color:#ef4444;font-weight:700;">▼</span>'
+          : ''
 
     el.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid ${dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'};">
@@ -875,14 +944,14 @@ export class OIProfileController {
         <div>
           <div style="font-size:11px;color:${muted};margin-bottom:2px;">Call OI</div>
           <div style="font-weight:600;font-size:13px;">${formatIndianOI(hit.ceOi)}</div>
-          <div style="font-size:10px;color:${ceChgColor};margin-top:2px;">Δ ${formatSignedOI(hit.ceChg)}</div>
+          <div style="font-size:10px;color:${ceChgColor};margin-top:2px;">Δ ${formatSignedOI(hit.ceChg)}${ceArrowHtml}</div>
           ${cePct ? `<div style="font-size:10px;color:${this.settings.callColor};margin-top:2px;">${cePct}</div>` : ''}
           <div style="height:3px;border-radius:2px;margin-top:4px;background:${this.settings.callColor};"></div>
         </div>
         <div>
           <div style="font-size:11px;color:${muted};margin-bottom:2px;">Put OI</div>
           <div style="font-weight:600;font-size:13px;">${formatIndianOI(hit.peOi)}</div>
-          <div style="font-size:10px;color:${peChgColor};margin-top:2px;">Δ ${formatSignedOI(hit.peChg)}</div>
+          <div style="font-size:10px;color:${peChgColor};margin-top:2px;">Δ ${formatSignedOI(hit.peChg)}${peArrowHtml}</div>
           ${pePct ? `<div style="font-size:10px;color:${this.settings.putColor};margin-top:2px;">${pePct}</div>` : ''}
           <div style="height:3px;border-radius:2px;margin-top:4px;background:${this.settings.putColor};"></div>
         </div>

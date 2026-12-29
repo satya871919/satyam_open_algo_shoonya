@@ -1,4 +1,7 @@
+import copy
 import importlib
+import threading
+import time
 from typing import Any
 
 from database.auth_db import get_auth_token_broker
@@ -9,6 +12,11 @@ from utils.logging import get_logger
 
 # Initialize logger
 logger = get_logger(__name__)
+
+_QUOTES_CACHE_LOCK = threading.Lock()
+_QUOTES_CACHE_TTL_SEC = 1.5
+_QUOTES_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any], int]] = {}
+_QUOTES_INFLIGHT: dict[tuple[str, str, str], threading.Event] = {}
 
 
 def validate_symbol_exchange(symbol: str, exchange: str) -> tuple[bool, str | None]:
@@ -119,8 +127,37 @@ def get_quotes_with_auth(
     if not is_valid:
         return False, {"status": "error", "message": error_msg}, 400
 
+    cache_key = (
+        (broker or "").strip().lower(),
+        (symbol or "").strip().upper(),
+        (exchange or "").strip().upper(),
+    )
+    is_leader = False
+    inflight_event: threading.Event | None = None
+    now_mono = time.monotonic()
+    with _QUOTES_CACHE_LOCK:
+        cached = _QUOTES_CACHE.get(cache_key)
+        if cached and (now_mono - cached[0]) < _QUOTES_CACHE_TTL_SEC:
+            return True, copy.deepcopy(cached[1]), cached[2]
+        inflight_event = _QUOTES_INFLIGHT.get(cache_key)
+        if inflight_event is None:
+            inflight_event = threading.Event()
+            _QUOTES_INFLIGHT[cache_key] = inflight_event
+            is_leader = True
+
+    if not is_leader and inflight_event is not None:
+        inflight_event.wait(timeout=10.0)
+        with _QUOTES_CACHE_LOCK:
+            cached = _QUOTES_CACHE.get(cache_key)
+            if cached:
+                return True, copy.deepcopy(cached[1]), cached[2]
+
     broker_module = import_broker_module(broker)
     if broker_module is None:
+        if is_leader and inflight_event is not None:
+            with _QUOTES_CACHE_LOCK:
+                _QUOTES_INFLIGHT.pop(cache_key, None)
+                inflight_event.set()
         return False, {"status": "error", "message": "Broker-specific module not found"}, 404
 
     try:
@@ -141,7 +178,18 @@ def get_quotes_with_auth(
         if quotes is None:
             return False, {"status": "error", "message": "Failed to fetch quotes"}, 500
 
-        return True, {"status": "success", "data": quotes}, 200
+        result_payload = {"status": "success", "data": quotes}
+        now_done = time.monotonic()
+        with _QUOTES_CACHE_LOCK:
+            if len(_QUOTES_CACHE) > 256:
+                expired = [
+                    k for k, v in _QUOTES_CACHE.items() if (now_done - v[0]) >= _QUOTES_CACHE_TTL_SEC
+                ]
+                for k in expired:
+                    _QUOTES_CACHE.pop(k, None)
+            _QUOTES_CACHE[cache_key] = (now_done, copy.deepcopy(result_payload), 200)
+
+        return True, result_payload, 200
     except BrokerBusyError as e:
         return broker_busy_result(e, f"Quote request for {exchange}:{symbol}")
     except Exception as e:
@@ -155,6 +203,11 @@ def get_quotes_with_auth(
             logger.exception(f"Error in broker_module.get_quotes: {e}")
 
         return False, {"status": "error", "message": str(e)}, 500
+    finally:
+        if is_leader and inflight_event is not None:
+            with _QUOTES_CACHE_LOCK:
+                _QUOTES_INFLIGHT.pop(cache_key, None)
+                inflight_event.set()
 
 
 def get_quotes(

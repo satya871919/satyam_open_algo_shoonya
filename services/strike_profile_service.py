@@ -97,9 +97,10 @@ def _leg_exposure(leg: dict[str, Any] | None, spot: float, sign: float) -> dict[
         Dict with oi, gex, dex, iv and whether the Greeks were available
     """
     if not leg:
-        return {"oi": 0, "gex": 0.0, "dex": 0.0, "iv": 0.0, "priced": False}
+        return {"oi": 0, "chg_oi": 0, "gex": 0.0, "dex": 0.0, "iv": 0.0, "priced": False}
 
     oi = leg.get("oi") or 0
+    chg_oi = leg.get("oi_change") or 0
     has_greeks = "gamma" in leg and "delta" in leg
     gamma = leg.get("gamma") or 0.0
     delta = leg.get("delta") or 0.0
@@ -107,6 +108,7 @@ def _leg_exposure(leg: dict[str, Any] | None, spot: float, sign: float) -> dict[
     dex = delta * oi * spot / CRORE
     return {
         "oi": oi,
+        "chg_oi": chg_oi,
         "gex": gex,
         "dex": dex,
         "iv": leg.get("implied_volatility") or 0.0,
@@ -360,6 +362,8 @@ def get_strike_profile(
                 rows[float(strike)] = {
                     "ce_oi": ce["oi"],
                     "pe_oi": pe["oi"],
+                    "ce_chg_oi": ce["chg_oi"],
+                    "pe_chg_oi": pe["chg_oi"],
                     "ce_gex": _round(ce["gex"], 4),
                     "pe_gex": _round(pe["gex"], 4),
                     "ce_dex": _round(ce["dex"], 4),

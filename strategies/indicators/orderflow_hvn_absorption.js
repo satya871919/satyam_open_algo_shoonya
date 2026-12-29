@@ -319,53 +319,119 @@ export default function ({ registerIndicator, sma, zonedDayIndex, DEFAULT_TIMEZO
       }
     }
 
-    // Scan Heavy Absorption across ALL bars on the chart
-    // Accuracy rules for 1m / 3m:
-    // 1. Dominant rejection wick (lowerWick > upperWick for bull, upperWick > lowerWick for bear)
-    // 2. Close confirmation (bull closes in upper 55% of bar; bear closes in lower 55% of bar)
-    // 3. Optional Zone Filter: only fire when bar touches HVN, VAH/VAL, or VWAP
+    // Scan Heavy Absorption & Swing Reversal Flips across ALL bars on the chart
+    // Accuracy rules:
+    // 1. 10-bar swing high/low filter so sideways chop does not trigger false flips
+    // 2. Single-bar rejection wick (absorption) at HVN/VA/VWAP or 10-bar swing extremes
+    // 3. 2-bar engulfing/sweep flip OR exhaustion-reversal at 10-bar swing extremes (catches V-turns)
+    // 4. 4-bar same-side cooldown to prevent duplicate bubbles on the same turn
     const absorptions = []
     const signals = []
     const onlyAtZones = settings.onlyAtZones !== false
+    let lastBullIdx = -10
+    let lastBearIdx = -10
     for (let i = 20; i < n; i++) {
       const b = bars[i]
+      const prev = bars[i - 1]
       const avgV = avgVol[i] || 0
-      if (avgV <= 0 || effVol[i] < avgV * absMult) continue
+      if (avgV <= 0) continue
 
       const rng = Math.max(b.high - b.low, 1e-6)
+      const prevRng = Math.max(prev.high - prev.low, 1e-6)
+      let sumRng = 0
+      for (let j = i - 10; j < i; j++) sumRng += Math.max(bars[j].high - bars[j].low, 1e-6)
+      const avgRng = sumRng / 10
+
       const body = Math.abs(b.close - b.open)
       const bodyRatio = body / rng
       const closePos = (b.close - b.low) / rng
       const lowerWick = Math.min(b.open, b.close) - b.low
       const upperWick = b.high - Math.max(b.open, b.close)
 
+      let winHigh = -Infinity
+      let winLow = Infinity
+      for (let j = Math.max(0, i - 10); j <= i; j++) {
+        if (bars[j].high > winHigh) winHigh = bars[j].high
+        if (bars[j].low < winLow) winLow = bars[j].low
+      }
+      const prev2 = bars[i - 2]
+      const isSwingHigh = b.high >= winHigh || prev.high >= winHigh || prev2.high >= winHigh
+      const isSwingLow = b.low <= winLow || prev.low <= winLow || prev2.low <= winLow
+
       const nearHvn = allHvnZones.some(
-        (z) => i >= z.startIdx && i <= z.endIdx && b.low <= z.high + lastStep * 0.9 && b.high >= z.low - lastStep * 0.9
+        (z) => i >= z.startIdx && i <= z.endIdx && b.low <= z.high + lastStep * 1.4 && b.high >= z.low - lastStep * 1.4
       )
       const nearVA =
-        (vahArr[i] != null && Math.abs(b.high - vahArr[i]) <= lastStep * 0.9) ||
-        (valArr[i] != null && Math.abs(b.low - valArr[i]) <= lastStep * 0.9)
+        (vahArr[i] != null && Math.abs(b.high - vahArr[i]) <= lastStep * 1.4) ||
+        (valArr[i] != null && Math.abs(b.low - valArr[i]) <= lastStep * 1.4)
       const nearVwap =
-        vwapArr[i] != null && b.low <= vwapArr[i] + lastStep * 0.6 && b.high >= vwapArr[i] - lastStep * 0.6
+        vwapArr[i] != null && b.low <= vwapArr[i] + lastStep * 0.9 && b.high >= vwapArr[i] - lastStep * 0.9
       const atKeyZone = nearHvn || nearVA || nearVwap
 
-      if (onlyAtZones && !atKeyZone) continue
+      if (onlyAtZones && !atKeyZone && !isSwingHigh && !isSwingLow) continue
+
+      const hasAbsVol = effVol[i] >= avgV * absMult
+      const hasFlipVol = effVol[i] >= avgV * Math.max(0.85, absMult * 0.8) || effVol[i - 1] >= avgV * absMult
 
       const bullAbs =
+        hasAbsVol &&
+        (atKeyZone || isSwingLow) &&
         lowerWick >= rng * 0.3 &&
         lowerWick > upperWick * 1.15 &&
         bodyRatio <= 0.6 &&
         closePos >= 0.45
       const bearAbs =
+        hasAbsVol &&
+        (atKeyZone || isSwingHigh) &&
         upperWick >= rng * 0.3 &&
         upperWick > lowerWick * 1.15 &&
         bodyRatio <= 0.6 &&
         closePos <= 0.55
 
-      if (bullAbs) {
+      // Mathematical Absorption + Reversal Flip Score (0-100) at 10-bar swing extremes
+      // Combines: (1) Volume/Effort Ratio, (2) Wick Rejection + Close Position,
+      // (3) Body Displacement + Reclaim of previous bar, (4) HVN/VA/VWAP Confluence.
+      const prevMid = (prev.open + prev.close) * 0.5
+      const prevBody = Math.max(Math.abs(prev.close - prev.open), 1e-6)
+      const peakVolRatio = Math.max(effVol[i], effVol[i - 1]) / avgV
+      const volPts = Math.min(30, Math.max(0, (peakVolRatio - 0.7) * 32))
+      const bodyNorm = Math.min(1.5, body / Math.max(avgRng, 1e-6))
+      const zonePts = atKeyZone ? 15 : 0
+
+      let bullFlipScore = 0
+      if (isSwingLow && prev.close < prev.open && b.close > b.open && body >= avgRng * 0.3) {
+        const wickShare = lowerWick / rng
+        const rejPts = Math.min(30, (wickShare * 0.45 + closePos * 0.55) * 36)
+        const reclaim = Math.max(0, Math.min(1.2, (b.close - prev.close) / prevBody))
+        const dispPts = Math.min(25, bodyNorm * 14 + reclaim * 10)
+        bullFlipScore = Math.round(volPts + rejPts + dispPts + zonePts)
+      }
+
+      let bearFlipScore = 0
+      if (isSwingHigh && prev.close > prev.open && b.close < b.open && body >= avgRng * 0.3) {
+        const wickShare = upperWick / rng
+        const closeLow = 1 - closePos
+        const rejPts = Math.min(30, (wickShare * 0.45 + closeLow * 0.55) * 36)
+        const reclaim = Math.max(0, Math.min(1.2, (prev.close - b.close) / prevBody))
+        const dispPts = Math.min(25, bodyNorm * 14 + reclaim * 10)
+        bearFlipScore = Math.round(volPts + rejPts + dispPts + zonePts)
+      }
+
+      const bullFlip = bullFlipScore >= 52
+      const bearFlip = bearFlipScore >= 52
+
+      if ((bullAbs || bullFlip) && i - lastBullIdx >= 5) {
+        lastBullIdx = i
         absorptions.push({ index: i, side: 'bullish', price: b.low, vol: effVol[i], nearHvn: atKeyZone })
-      } else if (bearAbs) {
+        if (bullFlip) {
+          signals.push({ index: i, side: 'buy', label: `↻ FLIP ${bullFlipScore}%` })
+        }
+      } else if ((bearAbs || bearFlip) && i - lastBearIdx >= 5) {
+        lastBearIdx = i
         absorptions.push({ index: i, side: 'bearish', price: b.high, vol: effVol[i], nearHvn: atKeyZone })
+        if (bearFlip) {
+          signals.push({ index: i, side: 'sell', label: `↻ FLIP ${bearFlipScore}%` })
+        }
       }
     }
 

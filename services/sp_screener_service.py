@@ -1417,7 +1417,6 @@ def scan_universe(
     if ai_confluence and results:
         try:
             from services.ai_engines.kronos_forecast_service import forecast_next_candle
-            from services.ai_engines.ultron_analysis_service import analyze_symbol
 
             def _eval_ai(item: dict[str, Any]) -> None:
                 sig = str(item.get("trend") or item.get("signal") or "").upper()
@@ -1428,19 +1427,9 @@ def scan_universe(
                     interval=tf,
                     lookback_days=10,
                 )
-                u_res = analyze_symbol(
-                    symbol=item["symbol"],
-                    exchange=item["exchange"],
-                    interval=tf,
-                    lookback_days=15,
-                    include_news=False,
-                )
                 k_dir = k_res.get("direction", "NEUTRAL")
-                u_trend = u_res.get("trend", "SIDEWAYS")
                 item["kronos_direction"] = k_dir
-                item["ultron_trend"] = u_trend
-                item["ultron_score"] = u_res.get("score")
-                item["ai_confluence"] = bool(want and u_trend == want and k_dir in (want, "NEUTRAL"))
+                item["ai_confluence"] = bool(want and k_dir == want)
 
             futs = [_SCAN_POOL.submit(_eval_ai, it) for it in results[:12]]
             for f in as_completed(futs):

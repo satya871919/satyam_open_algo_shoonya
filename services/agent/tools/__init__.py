@@ -423,7 +423,7 @@ TOOLKITS: list[ToolkitSpec] = [
         surfaces=ALL_SURFACES,
         order=28,
         description=(
-            "Kronos next-candle forecast, MWS-Ultron + SMC + News confluence analysis, "
+            "Kronos next-candle forecast and sandbox-only AI order placement"
             "and sandbox-only AI paper order execution."
         ),
     ),

@@ -4,6 +4,8 @@ import { webClient } from './client'
 export interface StrikeProfileCell {
   ce_oi: number
   pe_oi: number
+  ce_chg_oi?: number
+  pe_chg_oi?: number
   ce_gex: number
   pe_gex: number
   ce_dex: number

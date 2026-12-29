@@ -1,47 +1,31 @@
 import re
-from concurrent.futures import ThreadPoolExecutor
-
 from flask import jsonify, make_response, request
 from flask_restx import Namespace, Resource
 
 from database.auth_db import get_first_available_api_key
 from services.ai_engines.kronos_forecast_service import forecast_next_candle
-from services.ai_engines.ultron_analysis_service import analyze_symbol
 from services.sandbox_service import sandbox_place_order
 from utils.logging import get_logger
 
-api = Namespace("ai", description="Kronos & MWS-Ultron chart overlay endpoints")
+api = Namespace("ai", description="Kronos AI chart overlay endpoints")
 logger = get_logger(__name__)
 
 
 @api.route("/overlay", strict_slashes=False)
 class ChartAIOverlayResource(Resource):
     def get(self):
-        """Return combined Kronos forecast and MWS-Ultron + SMC + News analysis."""
+        """Return Kronos forecast."""
         symbol = (request.args.get("symbol") or "NIFTY").strip().upper()
         exchange = (request.args.get("exchange") or "NSE_INDEX").strip().upper()
         interval = (request.args.get("interval") or "5m").strip()
-        include_news = request.args.get("include_news", "0") == "1"
 
         try:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                f_k = pool.submit(
-                    forecast_next_candle,
-                    symbol=symbol,
-                    exchange=exchange,
-                    interval=interval,
-                    lookback_days=15,
-                )
-                f_u = pool.submit(
-                    analyze_symbol,
-                    symbol=symbol,
-                    exchange=exchange,
-                    interval=interval,
-                    lookback_days=20,
-                    include_news=include_news,
-                )
-                kronos = f_k.result()
-                ultron = f_u.result()
+            kronos = forecast_next_candle(
+                symbol=symbol,
+                exchange=exchange,
+                interval=interval,
+                lookback_days=15,
+            )
             return make_response(
                 jsonify(
                     {
@@ -50,7 +34,6 @@ class ChartAIOverlayResource(Resource):
                         "exchange": exchange,
                         "interval": interval,
                         "kronos": kronos,
-                        "ultron": ultron,
                     }
                 ),
                 200,
@@ -64,9 +47,9 @@ class ChartAIOverlayResource(Resource):
 
 
 @api.route("/command", strict_slashes=False)
-class UltronCommandResource(Resource):
+class AICommandResource(Resource):
     def post(self):
-        """Execute a voice or text command against Kronos, Ultron, News, or Sandbox."""
+        """Execute a voice or text command against Kronos or Sandbox."""
         body = request.get_json(silent=True) or {}
         text = str(body.get("command") or "").strip()
         default_sym = str(body.get("symbol") or "NIFTY").strip().upper()
@@ -96,7 +79,7 @@ class UltronCommandResource(Resource):
             api_key = get_first_available_api_key() or ""
             payload = {
                 "apikey": api_key,
-                "strategy": "ULTRON_VOICE_SANDBOX",
+                "strategy": "AI_VOICE_SANDBOX",
                 "symbol": sym,
                 "exchange": exch,
                 "action": action,
@@ -160,49 +143,16 @@ class UltronCommandResource(Resource):
             else ("NSE_INDEX" if sym in known_indices else ("NSE" if sym != default_sym else default_exch))
         )
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f_k = pool.submit(forecast_next_candle, sym, exch, interval, 15)
-            f_u = pool.submit(analyze_symbol, sym, exch, interval, 20, True)
-            kronos = f_k.result()
-            ultron = f_u.result()
+        kronos = forecast_next_candle(sym, exch, interval, 15)
 
-        # Build chart drawing commands when user asks to draw FVG, Order Blocks, Zones, Levels, or Clear
+        # Build chart drawing commands when user asks to draw Levels or Clear
         from services.agent import chart_contract as cc
 
         chart_commands: list[dict] = []
         if "clear" in lower or "hatao" in lower or "remove" in lower:
             chart_commands.append(cc.clear())
         else:
-            wants_fvg = "fvg" in lower or "gap" in lower or "draw" in lower or "dro" in lower or "zone" in lower
-            wants_ob = "order" in lower or "oder" in lower or "block" in lower or "draw" in lower or "dro" in lower or "zone" in lower
             wants_levels = "level" in lower or "kronos" in lower or "forecast" in lower or "target" in lower
-
-            zone_shapes: list[dict] = []
-            if wants_fvg:
-                for g in ultron.get("smc_fvgs") or []:
-                    tone = "bullish" if g.get("dir") == "bull" else "bearish"
-                    z = cc.zone(
-                        cc.anchor(g["t_start"], g["lo"]),
-                        cc.anchor(g["t_end"], g["hi"]),
-                        label="Bull FVG" if tone == "bullish" else "Bear FVG",
-                        tone=tone,
-                    )
-                    if z:
-                        zone_shapes.append(z)
-            if wants_ob:
-                for ob in ultron.get("smc_obs") or []:
-                    tone = "bullish" if ob.get("dir") == "bull" else "bearish"
-                    z = cc.zone(
-                        cc.anchor(ob["t_start"], ob["lo"]),
-                        cc.anchor(ob["t_end"], ob["hi"]),
-                        label="Bull OB" if tone == "bullish" else "Bear OB",
-                        tone=tone,
-                    )
-                    if z:
-                        zone_shapes.append(z)
-            if zone_shapes:
-                chart_commands.append(cc.draw(cc.GROUP_ZONE, zone_shapes))
-
             if wants_levels and kronos.get("status") == "success":
                 lvl_shapes: list[dict] = []
                 for key, lbl, tone in (
@@ -221,10 +171,7 @@ class UltronCommandResource(Resource):
         drawn_note = f" Drawn {len(chart_commands)} group(s) on chart." if chart_commands else ""
         summary = (
             f"{sym} ({interval}): Kronos {kronos.get('direction', 'N/A')} "
-            f"(pred {kronos.get('predicted_close', '-')}), "
-            f"Ultron {ultron.get('trend', 'N/A')} (score {ultron.get('score', '-')}), "
-            f"FVG Bull/Bear: {ultron.get('smc_untouched_fvgs', {}).get('bullish', 0)}/"
-            f"{ultron.get('smc_untouched_fvgs', {}).get('bearish', 0)}.{drawn_note}"
+            f"(pred {kronos.get('predicted_close', '-')}).{drawn_note}"
         )
         return make_response(
             jsonify(
@@ -237,7 +184,6 @@ class UltronCommandResource(Resource):
                     "summary": summary,
                     "chart_commands": chart_commands,
                     "kronos": kronos,
-                    "ultron": ultron,
                 }
             ),
             200,

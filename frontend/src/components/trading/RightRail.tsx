@@ -8,7 +8,7 @@
  * closes it.
  */
 
-import { Bot, Cpu, FileCode2, FlaskConical, type LucideIcon, Shapes, Table2 } from 'lucide-react'
+import { Bot, FileCode2, FlaskConical, Gauge, type LucideIcon, Shapes, Table2 } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { ChromeIcon, lineStroke24 } from '@/lib/trading/glyphs'
 import { cn } from '@/lib/utils'
@@ -40,6 +40,12 @@ const PANELS = [
     label: 'Option chain',
     icon: Table2,
     hint: 'Strikes for the charted underlying; click one to chart it',
+  },
+  {
+    id: 'gex',
+    label: 'GEX / DEX',
+    icon: Gauge,
+    hint: 'Gamma & Delta Exposure gauge, 3-step setup, and chart levels',
   },
   {
     id: 'objects',
@@ -87,12 +93,6 @@ const PANELS = [
     label: 'Strategies',
     icon: 'trading',
     hint: 'Strategies running on the server, Live or Sandbox',
-  },
-  {
-    id: 'ultron',
-    label: 'Ultron AI',
-    icon: Cpu,
-    hint: 'MWS-Ultron + Kronos + News & Voice/Text Commands',
   },
   {
     id: 'agent',

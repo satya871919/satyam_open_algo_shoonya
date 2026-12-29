@@ -146,9 +146,41 @@ def _save_fyers_prev_oi_disk_cache(day_key: str) -> None:
         logger.debug(f"Could not write Fyers prev_oi disk cache: {exc}")
 
 _CHAIN_CACHE_LOCK = threading.Lock()
-_CHAIN_CACHE_TTL_SEC = 3.0
+_CHAIN_CACHE_TTL_SEC = 4.5
 _CHAIN_CACHE: dict[tuple, tuple[float, dict[str, Any], int]] = {}
 _CHAIN_INFLIGHT: dict[tuple, threading.Event] = {}
+
+
+def _slice_cached_chain_response(
+    cached_resp: dict[str, Any],
+    requested_strike_count: int,
+) -> dict[str, Any]:
+    """Return a copy of a cached option-chain response sliced to requested_strike_count around ATM."""
+    resp = copy.deepcopy(cached_resp)
+    chain = resp.get("chain")
+    if not isinstance(chain, list) or not chain:
+        return resp
+    max_len = 2 * requested_strike_count + 1
+    if len(chain) <= max_len:
+        return resp
+    atm_strike = resp.get("atm_strike")
+    atm_idx = len(chain) // 2
+    if atm_strike is not None:
+        best_diff = float("inf")
+        for idx, row in enumerate(chain):
+            strike = row.get("strike")
+            if strike is not None:
+                diff = abs(float(strike) - float(atm_strike))
+                if diff < best_diff:
+                    best_diff = diff
+                    atm_idx = idx
+    start = max(0, atm_idx - requested_strike_count)
+    end = start + max_len
+    if end > len(chain):
+        end = len(chain)
+        start = max(0, end - max_len)
+    resp["chain"] = chain[start:end]
+    return resp
 
 
 def _warm_prev_oi_async(
@@ -668,8 +700,13 @@ def _try_fyers_option_quotes_map(
             code = resp.get("code") if isinstance(resp, dict) else None
             msg = str(resp.get("message", "") if isinstance(resp, dict) else "").lower()
             if code in (-360, 429) or "limit" in msg:
-                _FYERS_BACKOFF_UNTIL = time.monotonic() + 120.0
-                logger.warning("Fyers optionchain rate-limited (backing off 2m): %s", msg)
+                is_daily = "requests/day" in msg or "daily" in msg
+                _FYERS_BACKOFF_UNTIL = time.monotonic() + (3600.0 if is_daily else 120.0)
+                logger.warning(
+                    "Fyers optionchain %s limit reached; using Shoonya fallback (%s)",
+                    "daily" if is_daily else "rate",
+                    "1h backoff" if is_daily else "2m backoff",
+                )
             return {}
 
         data = resp.get("data") or {}
@@ -802,14 +839,28 @@ def get_option_chain(
     Returns:
         Tuple of (success, response_data, status_code)
     """
+    broker_key = ""
+    if api_key:
+        _auth, _feed, _broker = get_auth_token_broker(api_key, include_feed_token=True)
+        if _auth is None:
+            return False, {"status": "error", "message": "Invalid openalgo apikey"}, 403
+        broker_key = (_broker or "").strip().lower()
+    else:
+        broker_key = hashlib.sha256((api_key or "").encode()).hexdigest()
+
+    norm_underlying = (underlying or "").strip().upper()
+    norm_exchange = (exchange or "").strip().upper()
+    norm_expiry = (expiry_date or "").strip().upper()
+    req_quotes = bool(with_quotes)
+    req_greeks = bool(with_greeks)
     cache_key = (
-        hashlib.sha256((api_key or "").encode()).hexdigest(),
-        (underlying or "").strip().upper(),
-        (exchange or "").strip().upper(),
-        (expiry_date or "").strip().upper(),
+        broker_key,
+        norm_underlying,
+        norm_exchange,
+        norm_expiry,
         strike_count,
-        bool(with_quotes),
-        bool(with_greeks),
+        req_quotes,
+        req_greeks,
         interest_rate,
     )
     is_leader = False
@@ -819,6 +870,21 @@ def get_option_chain(
         cached = _CHAIN_CACHE.get(cache_key)
         if cached and (now_mono - cached[0]) < _CHAIN_CACHE_TTL_SEC:
             return True, copy.deepcopy(cached[1]), cached[2]
+        # Reuse any fresh superset cache entry (larger strike_count or with_greeks=True)
+        for k, v in _CHAIN_CACHE.items():
+            if (now_mono - v[0]) >= _CHAIN_CACHE_TTL_SEC:
+                continue
+            if (
+                k[0] == broker_key
+                and k[1] == norm_underlying
+                and k[2] == norm_exchange
+                and k[3] == norm_expiry
+                and k[4] >= strike_count
+                and k[5] == req_quotes
+                and (k[6] or not req_greeks)
+                and k[7] == interest_rate
+            ):
+                return True, _slice_cached_chain_response(v[1], strike_count), v[2]
         inflight_event = _CHAIN_INFLIGHT.get(cache_key)
         if inflight_event is None:
             inflight_event = threading.Event()

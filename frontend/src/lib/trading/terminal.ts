@@ -1,3 +1,10 @@
+export interface GexChartLevels {
+  callWall?: number | null
+  putWall?: number | null
+  flip?: number | null
+  magnet?: number | null
+}
+
 /**
  * Framework-agnostic controller for the charting terminal.
  *
@@ -1197,6 +1204,8 @@ export class TradingTerminal {
   /** The tier's tool registry, for a tool's own defaults; null until it loads. */
   private toolOf: ((id: string) => DrawingTool) | null = null
   private posLine: PriceLine | null = null
+  private gexLines: PriceLine[] = []
+  private lastGexLevels: GexChartLevels | null = null
   private tpSlPreview: { kind: 'TP' | 'SL'; price: number } | null = null
   private lastPositionY: number | null = null
   private lastScrolledBack = false
@@ -2222,6 +2231,82 @@ export class TradingTerminal {
     return `@ ${this.fmt(this.position.avg)}  ${pnl >= 0 ? '+' : '-'}₹${money(Math.abs(pnl))}`
   }
 
+  setGexLevels(levels: GexChartLevels | null): void {
+    this.lastGexLevels = levels
+    this.renderGexLevels()
+  }
+
+  private renderGexLevels(): void {
+    for (const line of this.gexLines) {
+      if (this.chart) this.chart.removePrimitive(line)
+    }
+    this.gexLines = []
+    if (!this.chart || !this.lastGexLevels) return
+
+    const specs: Array<{
+      id: string
+      price: number | null | undefined
+      color: string
+      dashed: boolean
+      badge: string
+      label: string
+    }> = [
+      {
+        id: 'gex-call-wall',
+        price: this.lastGexLevels.callWall,
+        color: '#22c55e',
+        dashed: true,
+        badge: 'CALL WALL',
+        label: 'GEX Call Resistance',
+      },
+      {
+        id: 'gex-put-wall',
+        price: this.lastGexLevels.putWall,
+        color: '#ef4444',
+        dashed: true,
+        badge: 'PUT WALL',
+        label: 'GEX Put Support',
+      },
+      {
+        id: 'gex-flip',
+        price: this.lastGexLevels.flip,
+        color: '#f59e0b',
+        dashed: true,
+        badge: 'FLIP',
+        label: 'Gamma Flip',
+      },
+      {
+        id: 'gex-magnet',
+        price: this.lastGexLevels.magnet,
+        color: '#a855f7',
+        dashed: false,
+        badge: 'MAGNET',
+        label: 'GEX Target',
+      },
+    ]
+
+    for (const s of specs) {
+      if (s.price === null || s.price === undefined || !Number.isFinite(s.price) || s.price <= 0) {
+        continue
+      }
+      this.gexLines.push(
+        this.chart.addPriceLine(
+          {
+            price: s.price,
+            color: s.color,
+            lineWidth: 2,
+            dashed: s.dashed,
+            id: s.id,
+            extentFromRight: 0.45,
+            badge: s.badge,
+            leftLabel: s.label,
+          },
+          0
+        )
+      )
+    }
+  }
+
   private renderPosition(pos: Record<string, unknown> | undefined) {
     if (this.posLine && this.chart) {
       this.chart.removePrimitive(this.posLine)
@@ -3024,8 +3109,10 @@ export class TradingTerminal {
 
     this.orderLines.clear()
     this.posLine = null
+    this.gexLines = []
     this.position = null
     if (this.trade && this.sym) this.pollBook()
+    this.renderGexLevels()
     this.refreshLegend()
 
     // Re-apply everything the rebuild just discarded.

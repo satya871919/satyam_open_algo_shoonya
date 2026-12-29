@@ -1,3 +1,4 @@
+import { fetchSharedExpiries, fetchSharedOptionChain } from '@/lib/optionChainSharedCache'
 import type { OptionChainResponse } from '@/types/option-chain'
 import { apiClient } from './client'
 
@@ -16,15 +17,26 @@ export const optionChainApi = {
     strikeCount?: number,
     options: { withGreeks?: boolean } = {}
   ): Promise<OptionChainResponse> => {
-    const response = await apiClient.post<OptionChainResponse>('/optionchain', {
-      apikey: apiKey,
+    const resolvedStrikeCount = strikeCount ?? 5
+    const withGreeks = Boolean(options.withGreeks)
+    return fetchSharedOptionChain(
       underlying,
       exchange,
-      expiry_date: expiryDate,
-      strike_count: strikeCount ?? 5,
-      ...(options.withGreeks ? { with_greeks: true } : {}),
-    })
-    return response.data
+      expiryDate,
+      resolvedStrikeCount,
+      withGreeks,
+      async () => {
+        const response = await apiClient.post<OptionChainResponse>('/optionchain', {
+          apikey: apiKey,
+          underlying,
+          exchange,
+          expiry_date: expiryDate,
+          strike_count: resolvedStrikeCount,
+          ...(withGreeks ? { with_greeks: true } : {}),
+        })
+        return response.data
+      }
+    )
   },
 
   getExpiries: async (
@@ -33,12 +45,14 @@ export const optionChainApi = {
     exchange: string,
     instrumenttype: string = 'options'
   ): Promise<ExpiryResponse> => {
-    const response = await apiClient.post<ExpiryResponse>('/expiry', {
-      apikey: apiKey,
-      symbol,
-      exchange,
-      instrumenttype,
+    return fetchSharedExpiries(symbol, exchange, instrumenttype, async () => {
+      const response = await apiClient.post<ExpiryResponse>('/expiry', {
+        apikey: apiKey,
+        symbol,
+        exchange,
+        instrumenttype,
+      })
+      return response.data
     })
-    return response.data
   },
 }

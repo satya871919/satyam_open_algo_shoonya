@@ -27,16 +27,6 @@ interface OverlayResponse {
     confidence?: number
     message?: string
   }
-  ultron?: {
-    status: string
-    trend?: string
-    score?: number
-    ema20?: number
-    ema50?: number
-    rsi_14?: number | null
-    smc_untouched_fvgs?: { bullish?: number; bearish?: number }
-    message?: string
-  }
 }
 
 export function ChartAIOverlay({
@@ -82,7 +72,6 @@ export function ChartAIOverlay({
   }
 
   const k = data?.kronos
-  const u = data?.ultron
 
   return (
     <>
@@ -94,7 +83,7 @@ export function ChartAIOverlay({
           'h-7 gap-1 px-2 text-[11px] font-medium',
           open && 'border border-violet-500/50 bg-violet-500/15 text-violet-400'
         )}
-        title="Show Kronos Forecast + MWS-Ultron SMC Overlay for active chart"
+        title="Show Kronos Forecast Overlay for active chart"
       >
         <Sparkles className="h-3.5 w-3.5" />
         <span className="hidden sm:inline">AI Forecast</span>
@@ -106,7 +95,7 @@ export function ChartAIOverlay({
             <div className="flex items-center gap-1.5 font-semibold">
               <Sparkles className="h-3.5 w-3.5 text-violet-400" />
               <span>
-                {data ? `${data.symbol} (${data.interval})` : 'Kronos + Ultron AI'}
+                {data ? `${data.symbol} (${data.interval})` : 'Kronos AI Forecast'}
               </span>
             </div>
             <div className="flex items-center gap-1">
@@ -135,7 +124,7 @@ export function ChartAIOverlay({
           {err ? (
             <div className="text-rose-400 py-2">{err}</div>
           ) : loading && !data ? (
-            <div className="text-muted-foreground py-3">Running Kronos &amp; Ultron...</div>
+            <div className="text-muted-foreground py-3">Running Kronos forecast...</div>
           ) : (
             <div className="space-y-2.5">
               {/* Kronos Section */}
@@ -178,46 +167,6 @@ export function ChartAIOverlay({
                   </div>
                 ) : (
                   <div className="text-muted-foreground text-[11px]">{k?.message || 'Unavailable'}</div>
-                )}
-              </div>
-
-              {/* MWS-Ultron + SMC Section */}
-              <div className="rounded border bg-muted/30 p-2 space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[11px] text-muted-foreground uppercase">
-                    MWS-Ultron + SMC
-                  </span>
-                  {u?.trend && (
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        'text-[10px] px-1.5 py-0',
-                        u.trend === 'BULLISH'
-                          ? 'border-emerald-500/50 text-emerald-400'
-                          : u.trend === 'BEARISH'
-                            ? 'border-rose-500/50 text-rose-400'
-                            : 'text-muted-foreground'
-                      )}
-                    >
-                      {u.trend} ({u.score != null && u.score > 0 ? `+${u.score}` : u.score})
-                    </Badge>
-                  )}
-                </div>
-                {u?.status === 'success' ? (
-                  <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px]">
-                    <span className="text-muted-foreground">EMA 20 / 50:</span>
-                    <span className="text-right font-mono">
-                      {u.ema20} / {u.ema50}
-                    </span>
-                    <span className="text-muted-foreground">RSI (14):</span>
-                    <span className="text-right font-mono">{u.rsi_14 ?? '-'}</span>
-                    <span className="text-muted-foreground">Untouched FVG:</span>
-                    <span className="text-right font-mono">
-                      {u.smc_untouched_fvgs?.bullish ?? 0} Bull / {u.smc_untouched_fvgs?.bearish ?? 0} Bear
-                    </span>
-                  </div>
-                ) : (
-                  <div className="text-muted-foreground text-[11px]">{u?.message || 'Unavailable'}</div>
                 )}
               </div>
             </div>

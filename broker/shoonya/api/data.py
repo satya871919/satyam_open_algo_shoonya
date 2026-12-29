@@ -239,6 +239,28 @@ def get_quotes_response(auth_token, exch: str, token: str, context: str = "") ->
     )
 
 
+def _request_with_retry(
+    client: httpx.Client,
+    method: str,
+    url: str,
+    *,
+    content: str,
+    headers: dict[str, str],
+    attempts: int = 3,
+) -> httpx.Response:
+    """Retry transient socket resets (e.g. WinError 10054) from Shoonya keep-alive pool."""
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return client.request(method, url, content=content, headers=headers)
+        except (httpx.TransportError, ConnectionResetError, OSError) as exc:
+            last_exc = exc
+            if attempt >= attempts:
+                raise
+            time.sleep(0.15 * attempt)
+    raise last_exc  # pragma: no cover
+
+
 def get_api_response(endpoint, auth, method="POST", payload=None):
     """
     Common function to make API calls to Shoonya using httpx with connection pooling
@@ -267,7 +289,7 @@ def get_api_response(endpoint, auth, method="POST", payload=None):
     }
     url = f"https://api.shoonya.com{endpoint}"
 
-    response = client.request(method, url, content=payload_str, headers=headers)
+    response = _request_with_retry(client, method, url, content=payload_str, headers=headers)
     data = response.text
 
     # Log response status and raw data for debugging
@@ -311,7 +333,7 @@ def get_chart_api_response(endpoint, auth, method="POST", payload=None):
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
     url = f"https://api.shoonya.com{endpoint}"
 
-    response = client.request(method, url, content=payload_str, headers=headers)
+    response = _request_with_retry(client, method, url, content=payload_str, headers=headers)
     data = response.text
 
     logger.info(f"Chart API Response [{endpoint}] status={response.status_code} body={data[:500]}")
