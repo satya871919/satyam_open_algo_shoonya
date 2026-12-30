@@ -92,6 +92,7 @@ from blueprints.straddle_chart import straddle_bp
 from blueprints.strategy_chart import strategy_chart_bp
 from blueprints.strategy_module import strategy_module_bp
 from blueprints.strategy_portfolio import strategy_portfolio_bp
+from blueprints.flattrade import flattrade_bp
 from blueprints.strike_profile import strike_profile_bp
 from blueprints.system_permissions import system_permissions_bp
 from blueprints.telegram import telegram_bp
@@ -285,6 +286,7 @@ def create_app():
     app.register_blueprint(python_strategy_bp)
     app.register_blueprint(telegram_bp)
     app.register_blueprint(whatsapp_bp)
+    app.register_blueprint(flattrade_bp)
     app.register_blueprint(security_bp)
     app.register_blueprint(sandbox_bp)
     app.register_blueprint(playground_bp)
@@ -377,8 +379,10 @@ def create_app():
         start_broker_keepalive()
 
         from broker.fyers_auto_login import start_fyers_autologin_async
+        from broker.flattrade_data import start_flattrade_autologin_async
 
         start_fyers_autologin_async()
+        start_flattrade_autologin_async()
 
         from services.order_update_service import start_order_update_adapters_on_boot
 

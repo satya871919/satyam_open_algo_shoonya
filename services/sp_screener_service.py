@@ -864,16 +864,31 @@ def _resolve_option_symbols(underlying: str, exchange: str) -> list[tuple[str, s
     try:
         from database.auth_db import get_first_available_api_key
         from market_lab.sm.feed import next_expiry
+        from services.expiry_service import get_expiry_dates
         from services.option_chain_service import get_option_chain
 
         api_key = get_first_available_api_key()
         if not api_key:
             return []
 
-        exp_iso = next_expiry(underlying)
-        if not exp_iso:
-            return []
-        exp_fmt = datetime.strptime(exp_iso, "%Y-%m-%d").strftime("%d%b%y").upper()
+        exp_fmt = None
+        ok_exp, exp_payload, _ = get_expiry_dates(underlying, exchange, "options", api_key=api_key)
+        if ok_exp and exp_payload.get("status") == "success":
+            today_date = now_ist.date()
+            for raw_exp in exp_payload.get("data") or []:
+                try:
+                    dt = datetime.strptime(raw_exp, "%d-%b-%y").date()
+                    if dt >= today_date:
+                        exp_fmt = dt.strftime("%d%b%y").upper()
+                        break
+                except ValueError:
+                    continue
+
+        if not exp_fmt:
+            exp_iso = next_expiry(underlying)
+            if not exp_iso:
+                return []
+            exp_fmt = datetime.strptime(exp_iso, "%Y-%m-%d").strftime("%d%b%y").upper()
         atm_920 = _get_920_atm_strike(underlying, today_str) if after_920 else None
         fetch_count = 15 if atm_920 is not None else 3
         ok, payload, _ = get_option_chain(

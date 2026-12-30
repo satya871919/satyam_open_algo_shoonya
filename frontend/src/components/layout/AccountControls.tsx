@@ -40,6 +40,7 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
   const [dualStatus, setDualStatus] = useState<{
     fyers_data: string
     shoonya_live: string
+    flattrade_data: string
   } | null>(null)
 
   useEffect(() => {
@@ -53,6 +54,7 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
           setDualStatus({
             fyers_data: data.fyers_data || 'Disconnected',
             shoonya_live: data.shoonya_live || 'Pending',
+            flattrade_data: data.flattrade_data || 'Connect',
           })
         }
       } catch {
@@ -117,7 +119,7 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
           <Badge
             variant="outline"
             className={cn(
-              'h-3.5 px-1.5 py-0 text-[9px] leading-none font-medium',
+              'h-3 px-1.5 py-0 text-[8.5px] leading-none font-medium',
               dualStatus.fyers_data === 'Connected'
                 ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
                 : 'border-amber-500/40 text-amber-600 dark:text-amber-400'
@@ -129,7 +131,7 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
           <Badge
             variant="outline"
             className={cn(
-              'h-3.5 px-1.5 py-0 text-[9px] leading-none font-medium',
+              'h-3 px-1.5 py-0 text-[8.5px] leading-none font-medium',
               dualStatus.shoonya_live === 'Logged In'
                 ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
                 : 'border-muted-foreground/30 text-muted-foreground'
@@ -138,6 +140,26 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
           >
             Shoonya: {dualStatus.shoonya_live}
           </Badge>
+          <a
+            href={dualStatus.flattrade_data === 'Connected' ? undefined : '/flattrade/login'}
+            title={
+              dualStatus.flattrade_data === 'Connected'
+                ? 'Flattrade PiConnectTP Fast Data Feed'
+                : 'Click to connect Flattrade for fast live quotes'
+            }
+          >
+            <Badge
+              variant="outline"
+              className={cn(
+                'h-3 px-1.5 py-0 text-[8.5px] leading-none font-medium',
+                dualStatus.flattrade_data === 'Connected'
+                  ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                  : 'border-amber-500/40 text-amber-600 dark:text-amber-400 cursor-pointer hover:bg-amber-500/10'
+              )}
+            >
+              Flattrade: {dualStatus.flattrade_data}
+            </Badge>
+          </a>
         </div>
       )}
 

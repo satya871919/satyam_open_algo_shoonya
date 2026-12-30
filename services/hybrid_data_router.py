@@ -21,6 +21,7 @@ from typing import Any
 
 import pandas as pd
 
+from broker.flattrade_data import get_flattrade_quote, get_flattrade_status
 from broker.fyers_auto_login import get_fyers_client, get_fyers_status
 from utils.logging import get_logger
 
@@ -340,6 +341,7 @@ def get_shoonya_session_credentials() -> tuple[str | None, str | None, str | Non
 def get_dual_broker_status() -> dict[str, Any]:
     """Return unified status for both Fyers (Data/Backup) and Shoonya (Live/Execution)."""
     fyers = get_fyers_status()
+    flattrade = get_flattrade_status()
     auth_token, _, broker = get_shoonya_session_credentials()
     shoonya_logged_in = bool(auth_token and (broker or "").lower() == "shoonya")
 
@@ -347,6 +349,8 @@ def get_dual_broker_status() -> dict[str, Any]:
         "fyers": fyers,
         "fyers_data": "Connected" if fyers["connected"] else "Disconnected",
         "fyers_quota": get_fyers_quota_status(),
+        "flattrade": flattrade,
+        "flattrade_data": "Connected" if flattrade["connected"] else "Connect",
         "shoonya": {
             "logged_in": shoonya_logged_in,
             "status": "Logged In" if shoonya_logged_in else "Pending",
@@ -561,7 +565,12 @@ def get_hybrid_quote(symbol: str, exchange: str = "NSE") -> dict[str, Any] | Non
         except Exception as exc:
             logger.debug(f"Shoonya quote failed for {exchange}:{symbol}: {exc}")
 
-    # Backup: Fyers v3 quotes (shares global backoff/quota guard)
+    # Backup 1: Flattrade PiConnectTP quotes (fast, no Fyers daily quota cost)
+    ft_quote = get_flattrade_quote(symbol, exchange)
+    if ft_quote is not None:
+        return ft_quote
+
+    # Backup 2: Fyers v3 quotes (shares global backoff/quota guard)
     exch_up = (exchange or "NSE").strip().upper()
     if exch_up not in _FYERS_ELIGIBLE_EXCHANGES:
         return None
@@ -646,7 +655,15 @@ def get_hybrid_multiquotes(
         except Exception as exc:
             logger.debug(f"Shoonya multiquotes failed: {exc}")
 
-    # 2. Fyers v3 fill/backup for any missing spot/index items (chunks of 50)
+    # 2. Flattrade PiConnectTP fill for any missing items (NSE/NFO/BSE/BFO/MCX)
+    for sym, exch in items:
+        key = (sym.upper(), exch.upper())
+        if key not in out:
+            fq = get_flattrade_quote(sym, exch)
+            if fq is not None:
+                out[key] = fq
+
+    # 3. Fyers v3 fill/backup for any missing spot/index items (chunks of 50)
     missing = [
         (s.upper(), e.upper())
         for s, e in items
