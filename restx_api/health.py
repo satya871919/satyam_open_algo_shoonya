@@ -20,6 +20,7 @@ class Health(Resource):
                 "status": health.get("status", "pass"),
                 "serviceId": "openalgo",
                 "fyers_data": dual["fyers_data"],
+                "fyers_quota": dual["fyers_quota"],
                 "shoonya_live": dual["shoonya_live"],
                 "brokers": {
                     "fyers": dual["fyers"],

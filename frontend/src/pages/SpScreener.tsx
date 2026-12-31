@@ -21,6 +21,7 @@ import { chartHref } from '@/lib/trading/chartLink'
 import { cn } from '@/lib/utils'
 
 type UniverseId =
+  | 'index'
   | 'nifty_stocks'
   | 'banknifty_stocks'
   | 'sensex'
@@ -85,9 +86,9 @@ const CATEGORIES: Array<{
   label: string
   variant?: 'default' | 'opt' | 'hold'
 }> = [
+  { id: 'index', label: 'INDEX' },
   { id: 'nifty_stocks', label: 'NIFTY 50' },
   { id: 'banknifty_stocks', label: 'BANKNIFTY' },
-  { id: 'sensex', label: 'SENSEX' },
   { id: 'midcap', label: 'MIDCAP' },
   { id: 'finnifty', label: 'FINNIFTY' },
   { id: 'commodity', label: 'COMMODITY' },
@@ -96,6 +97,15 @@ const CATEGORIES: Array<{
   { id: 'sensex_options', label: 'OPT SENSEX', variant: 'opt' },
   { id: 'hold_positions', label: 'HOLD POSITIONS', variant: 'hold' },
 ]
+
+const INDEX_DISPLAY_ORDER: Record<string, number> = {
+  NIFTY: 0,
+  BANKNIFTY: 1,
+  SENSEX: 2,
+  INDIAVIX: 3,
+  FINNIFTY: 4,
+  MIDCPNIFTY: 5,
+}
 
 const STAR_KEY = 'sp_screener_starred_v1'
 const UNIVERSE_KEY = 'sp_screener_universe_v1'
@@ -180,7 +190,7 @@ const VALID_FILTERS = new Set<FilterMode>(['all', 'ready', 'fresh', 'buy', 'sell
 function defaultTfForUniverse(u: UniverseId): TfId {
   const cat = CATEGORIES.find((c) => c.id === u)
   if (cat?.variant === 'opt') return '3m'
-  if (u === 'sensex') return '5m'
+  if (u === 'index' || u === 'sensex') return '5m'
   return '30m'
 }
 
@@ -205,7 +215,7 @@ export default function SpScreener() {
     } catch {
       // ignore storage errors
     }
-    return 'nifty_stocks'
+    return 'index'
   })
 
   const [tfMap, setTfMap] = useState<Partial<Record<UniverseId, TfId>>>(() => readStoredTfMap())
@@ -318,6 +328,9 @@ export default function SpScreener() {
 
   const prevLtpRef = useRef<Record<string, number>>({})
   const tabCacheRef = useRef<Record<string, ScanResponse>>({})
+  const tabCacheTsRef = useRef<Record<string, number>>({})
+  const scanAbortRef = useRef<AbortController | null>(null)
+  const scanSeqRef = useRef(0)
   const quickRefreshTimerRef = useRef<number | null>(null)
   const [ltpDir, setLtpDir] = useState<Record<string, 'up' | 'down'>>({})
   const wsRef = useRef<WebSocket | null>(null)
@@ -339,6 +352,13 @@ export default function SpScreener() {
 
   const runScan = useCallback(
     async (force = false, silent = false, includeQuotes = !wsAuthedRef.current) => {
+      if (scanAbortRef.current) {
+        scanAbortRef.current.abort()
+      }
+      const controller = new AbortController()
+      scanAbortRef.current = controller
+      const seq = ++scanSeqRef.current
+
       if (!silent) setLoading(true)
       if (!silent) setError(null)
       try {
@@ -351,9 +371,10 @@ export default function SpScreener() {
               : '&strategy=sp_bot'
         const res = await fetch(
           `/api/sp-screener/scan?universe=${universe}&tf=${tf}&force=${force ? '1' : '0'}&quotes=${quotesParam}${spParams}`,
-          { credentials: 'include' }
+          { credentials: 'include', signal: controller.signal }
         )
         const json = (await res.json()) as ScanResponse
+        if (seq !== scanSeqRef.current) return
         if (!res.ok || json.error) {
           throw new Error(json.error || `HTTP ${res.status}`)
         }
@@ -369,25 +390,23 @@ export default function SpScreener() {
         }
         prevLtpRef.current = nextPrev
         setLtpDir(nextDir)
-        tabCacheRef.current[`${universe}:${tf}`] = json
+        const cacheKey = `${universe}:${tf}`
+        tabCacheRef.current[cacheKey] = json
+        tabCacheTsRef.current[cacheKey] = Date.now()
         setData(json)
         setAlertsOn(Boolean(json.alerts_enabled))
         if (json.refreshing && quickRefreshTimerRef.current == null) {
           quickRefreshTimerRef.current = window.setTimeout(() => {
             quickRefreshTimerRef.current = null
-            void runScan(false, true, true)
-          }, 1500)
-        }
-        if (json.refreshing && quickRefreshTimerRef.current == null) {
-          quickRefreshTimerRef.current = window.setTimeout(() => {
-            quickRefreshTimerRef.current = null
-            void runScan(false, true, true)
+            void runScan(false, true)
           }, 1500)
         }
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return
+        if (seq !== scanSeqRef.current) return
         if (!silent) setError(err instanceof Error ? err.message : 'Scan failed')
       } finally {
-        if (!silent) setLoading(false)
+        if (seq === scanSeqRef.current && !silent) setLoading(false)
       }
     },
     [universe, tf]
@@ -398,16 +417,25 @@ export default function SpScreener() {
       window.clearTimeout(quickRefreshTimerRef.current)
       quickRefreshTimerRef.current = null
     }
-    const cached = tabCacheRef.current[`${universe}:${tf}`]
+    const cacheKey = `${universe}:${tf}`
+    const cached = tabCacheRef.current[cacheKey]
+    const cachedAge = Date.now() - (tabCacheTsRef.current[cacheKey] ?? 0)
     if (cached) {
       setData(cached)
-      void runScan(false, true, true)
+      setLoading(false)
+      if (cachedAge > 15_000) {
+        void runScan(false, true)
+      }
     } else {
-      void runScan(false, false, true)
+      setData(null)
+      void runScan(false, false)
     }
     const id = window.setInterval(() => void runScan(false, true), wsLive ? 20000 : 15000)
     return () => {
       window.clearInterval(id)
+      if (scanAbortRef.current) {
+        scanAbortRef.current.abort()
+      }
       if (quickRefreshTimerRef.current != null) {
         window.clearTimeout(quickRefreshTimerRef.current)
         quickRefreshTimerRef.current = null
@@ -658,12 +686,17 @@ export default function SpScreener() {
         const ia = a.instrument_type === 'INDEX' || a.exchange.endsWith('_INDEX') ? 1 : 0
         const ib = b.instrument_type === 'INDEX' || b.exchange.endsWith('_INDEX') ? 1 : 0
         if (ia !== ib) return ib - ia
+        if (universe === 'index') {
+          const oa = INDEX_DISPLAY_ORDER[a.symbol] ?? 99
+          const ob = INDEX_DISPLAY_ORDER[b.symbol] ?? 99
+          if (oa !== ob) return oa - ob
+        }
       }
 
       return a.symbol.localeCompare(b.symbol)
     })
     return items
-  }, [data, starred, filter, sectorFilter, sortBy])
+  }, [data, starred, filter, sectorFilter, sortBy, universe])
 
   const activeCatLabel = CATEGORIES.find((c) => c.id === universe)?.label ?? 'SP SCREENER'
   const isOptionsTab =

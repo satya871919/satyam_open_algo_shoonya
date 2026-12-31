@@ -884,7 +884,7 @@ class BrokerData:
 
         negative = df["volume"] < 0
         if negative.any():
-            logger.warning(
+            logger.debug(
                 f"HISTORY API - Zeroing {int(negative.sum())} negative volume(s) for "
                 f"{exchange}:{symbol} {interval}"
             )

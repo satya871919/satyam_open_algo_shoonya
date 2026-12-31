@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { registerTransformChartTypes } from 'openalgo-charts/transform'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useNavigate, useSearchParams } from 'react-router'
 import { OpenAlgoChart } from '@/components/chart/OpenAlgoChart'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -37,6 +37,7 @@ import { cn } from '@/lib/utils'
 import { useThemeStore } from '@/stores/themeStore'
 
 type LabTab = 'smart' | 'orderflow' | 'sector' | 'lab'
+const VALID_LAB_TABS = new Set<LabTab>(['smart', 'orderflow', 'sector', 'lab'])
 
 interface ShoonyaStatus {
   connected: boolean
@@ -163,8 +164,23 @@ const INTERVAL_OPTIONS = [
 
 export default function MarketLab() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const themeMode = useThemeStore((s) => s.mode)
-  const [activeTab, setActiveTab] = useState<LabTab>('smart')
+  const rawTab = searchParams.get('tab') as LabTab | null
+  const activeTab: LabTab = rawTab && VALID_LAB_TABS.has(rawTab) ? rawTab : 'smart'
+  const setActiveTab = useCallback(
+    (nextTab: LabTab) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.set('tab', nextTab)
+          return next
+        },
+        { replace: true }
+      )
+    },
+    [setSearchParams]
+  )
   const [status, setStatus] = useState<LabStatus | null>(null)
   const [quickSym, setQuickSym] = useState('')
   const [symbolSearchOpen, setSymbolSearchOpen] = useState(false)

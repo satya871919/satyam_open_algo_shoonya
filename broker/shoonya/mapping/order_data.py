@@ -462,20 +462,20 @@ def transform_holdings_data(holdings_data):
             if holding.get("stat") != "Ok":
                 continue
 
-            # Get NSE entry
-            nse_entries = [
-                exch for exch in holding.get("exch_tsym", []) if exch.get("exch") == "NSE"
-            ]
-            for exch_tsym in nse_entries:
+            # Prefer NSE entry; fall back to first available exchange if NSE is absent
+            exch_list = holding.get("exch_tsym", [])
+            nse_entries = [exch for exch in exch_list if exch.get("exch") == "NSE"]
+            target_entries = nse_entries or (exch_list[:1] if exch_list else [])
+            for exch_tsym in target_entries:
                 # Calculate total quantity using Shoonya's formula
-                holdqty = float(holding.get("holdqty", 0))
-                btstqty = float(holding.get("btstqty", 0))
-                brkcolqty = float(holding.get("brkcolqty", 0))
-                unplgdqty = float(holding.get("unplgdqty", 0))
-                benqty = float(holding.get("benqty", 0))
-                npoadqty = float(holding.get("npoadqty", 0))
-                dpqty = float(holding.get("dpqty", 0))
-                usedqty = float(holding.get("usedqty", 0))
+                holdqty = float(holding.get("holdqty", 0) or 0)
+                btstqty = float(holding.get("btstqty", 0) or 0)
+                brkcolqty = float(holding.get("brkcolqty", 0) or 0)
+                unplgdqty = float(holding.get("unplgdqty", 0) or 0)
+                benqty = float(holding.get("benqty", 0) or 0)
+                npoadqty = float(holding.get("npoadqty", 0) or 0)
+                dpqty = float(holding.get("dpqty", 0) or 0)
+                usedqty = float(holding.get("usedqty", 0) or 0)
 
                 total_qty = (
                     btstqty
@@ -487,10 +487,23 @@ def transform_holdings_data(holdings_data):
                     - usedqty
                 )
 
+                upldprc = float(holding.get("upldprc", 0) or 0)
+                raw_last = (
+                    holding.get("last_price")
+                    or holding.get("ltp")
+                    or holding.get("lp")
+                    or holding.get("c")
+                    or upldprc
+                    or 0
+                )
+                last_price = float(raw_last)
+
                 transformed_position = {
                     "symbol": exch_tsym.get("tsym", ""),
                     "exchange": exch_tsym.get("exch", ""),
                     "quantity": int(total_qty),
+                    "average_price": round(upldprc, 2),
+                    "last_price": round(last_price, 2),
                     "product": holding.get("s_prdt_ali", "CNC"),
                     "pnl": 0.0,  # Will be calculated when market price is available
                     "pnlpercent": 0.0,  # Will be calculated when market price is available

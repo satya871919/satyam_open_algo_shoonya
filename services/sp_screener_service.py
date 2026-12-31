@@ -963,13 +963,80 @@ def _is_index_option(sym: str, exch: str) -> bool:
     return exch in ("NFO", "BFO") and (sym.endswith("CE") or sym.endswith("PE")) and sym.startswith(("NIFTY", "BANKNIFTY", "SENSEX"))
 
 
+def _parse_option_expiry_from_symbol(sym: str) -> Any:
+    """Extract DDMMMYY expiry date from standard index option symbols like NIFTY29DEC2625950CE."""
+    import re
+
+    m = re.match(r"^(?:BANKNIFTY|MIDCPNIFTY|FINNIFTY|NIFTY|SENSEX)(\d{2}[A-Z]{3}\d{2})", sym.upper())
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%d%b%y").date()
+    except ValueError:
+        return None
+
+
+def _prune_expired_holds(holds: dict[str, dict[str, Any]]) -> bool:
+    """Remove expired option contracts from persisted holds. Returns True if modified."""
+    if not holds:
+        return False
+
+    today_ist = (datetime.now(UTC) + _IST).date()
+    db_expiries: dict[tuple[str, str], Any] = {}
+    db_checked = False
+    try:
+        from database.symbol import SymToken
+
+        syms = [str(v.get("symbol") or "") for v in holds.values() if v.get("symbol")]
+        if syms:
+            rows = SymToken.query.filter(
+                SymToken.symbol.in_(syms),
+                SymToken.exchange.in_(("NFO", "BFO")),
+            ).all()
+            db_checked = True
+            for r in rows:
+                if r.symbol and r.exchange and r.expiry:
+                    try:
+                        db_expiries[(r.exchange, r.symbol)] = datetime.strptime(
+                            str(r.expiry).strip(), "%d-%b-%y"
+                        ).date()
+                    except ValueError:
+                        pass
+    except Exception as exc:
+        logger.debug("Hold expiry DB check skipped: %s", exc)
+
+    expired_keys: list[str] = []
+    for k, entry in holds.items():
+        sym = str(entry.get("symbol") or "")
+        exch = str(entry.get("exchange") or "")
+        if not sym or not exch:
+            expired_keys.append(k)
+            continue
+
+        exp_d = db_expiries.get((exch, sym))
+        if exp_d is None:
+            exp_d = _parse_option_expiry_from_symbol(sym)
+
+        if exp_d is not None and exp_d < today_ist:
+            expired_keys.append(k)
+        elif db_checked and (exch, sym) not in db_expiries and _is_index_option(sym, exch):
+            # Contract no longer exists in active NFO/BFO master contracts
+            expired_keys.append(k)
+
+    for k in expired_keys:
+        holds.pop(k, None)
+    return bool(expired_keys)
+
+
 def _sync_option_holds(universe: str, results: list[dict[str, Any]]) -> None:
     """Persist open NIFTY/BANKNIFTY/SENSEX option signals until their trend flips."""
     if universe not in ("nifty_options", "banknifty_options", "sensex_options", "hold_positions"):
         return
     with _HOLD_LOCK:
         holds = _load_holds()
-        changed = False
+        if _prune_expired_holds(holds):
+            _save_holds(holds)
+        changed = _prune_expired_holds(holds)
         now_ts = time.time()
         if universe in ("nifty_options", "banknifty_options", "sensex_options"):
             for item in results:
@@ -1041,6 +1108,8 @@ def _hold_position_targets() -> list[tuple[str, str]]:
 
     with _HOLD_LOCK:
         holds = _load_holds()
+        if _prune_expired_holds(holds):
+            _save_holds(holds)
     for entry in holds.values():
         sym = entry.get("symbol")
         exch = entry.get("exchange")
@@ -1086,18 +1155,27 @@ def _commodity_targets() -> list[tuple[str, str]]:
 
 
 def _universe_targets(universe: str) -> list[tuple[str, str]]:
+    if universe == "index":
+        return [
+            ("NIFTY", "NSE_INDEX"),
+            ("BANKNIFTY", "NSE_INDEX"),
+            ("SENSEX", "BSE_INDEX"),
+            ("INDIAVIX", "NSE_INDEX"),
+            ("FINNIFTY", "NSE_INDEX"),
+            ("MIDCPNIFTY", "NSE_INDEX"),
+        ]
     if universe == "all":
-        return [("NIFTY", "NSE_INDEX"), ("BANKNIFTY", "NSE_INDEX")] + [(s, "NSE") for s in NIFTY_STOCKS[:25]]
+        return [(s, "NSE") for s in NIFTY_STOCKS[:25]]
     if universe == "nifty_stocks":
-        return [("NIFTY", "NSE_INDEX")] + [(s, "NSE") for s in NIFTY_STOCKS]
+        return [(s, "NSE") for s in NIFTY_STOCKS]
     if universe == "banknifty_stocks":
-        return [("BANKNIFTY", "NSE_INDEX")] + [(s, "NSE") for s in BANKNIFTY_STOCKS]
+        return [(s, "NSE") for s in BANKNIFTY_STOCKS]
     if universe == "sensex":
         return [("SENSEX", "BSE_INDEX")]
     if universe == "midcap":
-        return [("MIDCPNIFTY", "NSE_INDEX")] + [(s, "NSE") for s in MIDCAP_STOCKS]
+        return [(s, "NSE") for s in MIDCAP_STOCKS]
     if universe == "finnifty":
-        return [("FINNIFTY", "NSE_INDEX")] + [(s, "NSE") for s in FINNIFTY_STOCKS]
+        return [(s, "NSE") for s in FINNIFTY_STOCKS]
     if universe == "commodity":
         return _commodity_targets()
     if universe == "nifty_options":

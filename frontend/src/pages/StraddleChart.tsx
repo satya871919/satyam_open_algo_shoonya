@@ -160,7 +160,7 @@ export default function StraddleChart() {
   const [expiries, setExpiries] = useState<string[]>([])
   const [selectedExpiry, setSelectedExpiry] = useState('')
   const [intervals, setIntervals] = useState<string[]>([])
-  const [selectedInterval, setSelectedInterval] = useState('1m')
+  const [selectedInterval, setSelectedInterval] = useState('5m')
   const [selectedDays, setSelectedDays] = useState('3')
   const [chartData, setChartData] = useState<StraddleChartData | null>(null)
 
@@ -396,9 +396,11 @@ export default function StraddleChart() {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: one-time mount fetch of available intervals; selectedInterval is only read to seed the default and must not re-trigger this fetch when the user changes interval
   useEffect(() => {
+    let cancelled = false
     const fetchIntervals = async () => {
       try {
         const res = await straddleChartApi.getIntervals()
+        if (cancelled) return
         if (res.status === 'success' && res.data) {
           const all = [
             ...(res.data.seconds || []),
@@ -407,14 +409,19 @@ export default function StraddleChart() {
           ]
           setIntervals(all.length > 0 ? all : ['1m', '3m', '5m', '10m', '15m', '30m', '1h'])
           if (all.length > 0 && !all.includes(selectedInterval)) {
-            setSelectedInterval(all.includes('1m') ? '1m' : all[0])
+            setSelectedInterval(all.includes('5m') ? '5m' : all[0])
           }
         }
       } catch {
-        setIntervals(['1m', '3m', '5m', '10m', '15m', '30m', '1h'])
+        if (!cancelled) {
+          setIntervals(['1m', '3m', '5m', '10m', '15m', '30m', '1h'])
+        }
       }
     }
     fetchIntervals()
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   // Fetch underlyings when exchange changes

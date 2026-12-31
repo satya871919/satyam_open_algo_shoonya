@@ -48,7 +48,7 @@ class SymbolMapper:
             brexchange = get_brexchange(symbol, exchange)
 
             if not token or not brexchange:
-                SymbolMapper.logger.error(f"Symbol not found: {symbol}-{exchange}")
+                SymbolMapper.logger.debug(f"Symbol not found: {symbol}-{exchange}")
                 return None
 
             return {"token": token, "brexchange": brexchange}

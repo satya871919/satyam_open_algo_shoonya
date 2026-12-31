@@ -37,6 +37,9 @@ export interface IntervalsResponse {
   data?: IntervalsData
 }
 
+let inFlightIntervals: Promise<IntervalsResponse> | null = null
+const inFlightStraddleData = new Map<string, Promise<StraddleChartResponse>>()
+
 export const straddleChartApi = {
   getStraddleData: async (params: {
     underlying: string
@@ -45,16 +48,31 @@ export const straddleChartApi = {
     interval: string
     days?: number
   }): Promise<StraddleChartResponse> => {
-    const response = await webClient.post<StraddleChartResponse>(
-      '/straddle/api/straddle-data',
-      params,
-      { timeout: 60_000 }
-    )
-    return response.data
+    const key = `${params.exchange}:${params.underlying}:${params.expiry_date}:${params.interval}:${params.days ?? ''}`
+    const existing = inFlightStraddleData.get(key)
+    if (existing) {
+      return existing
+    }
+    const req = webClient
+      .post<StraddleChartResponse>('/straddle/api/straddle-data', params, { timeout: 60_000 })
+      .then((response) => response.data)
+      .finally(() => {
+        inFlightStraddleData.delete(key)
+      })
+    inFlightStraddleData.set(key, req)
+    return req
   },
 
   getIntervals: async (): Promise<IntervalsResponse> => {
-    const response = await webClient.get<IntervalsResponse>('/straddle/api/intervals')
-    return response.data
+    if (inFlightIntervals) {
+      return inFlightIntervals
+    }
+    inFlightIntervals = webClient
+      .get<IntervalsResponse>('/straddle/api/intervals')
+      .then((response) => response.data)
+      .finally(() => {
+        inFlightIntervals = null
+      })
+    return inFlightIntervals
   },
 }

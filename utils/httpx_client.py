@@ -360,9 +360,9 @@ def _create_http_client() -> httpx.Client:
             timeout = REQUEST_TIMEOUT_SECONDS
 
         limits = httpx.Limits(
-            max_keepalive_connections=40,  # Increased from 20 for multi-strategy environments
-            max_connections=100,  # Increased from 50 for 10+ concurrent strategies
-            keepalive_expiry=30.0,  # Reduced from 120s to recycle stale connections faster
+            max_keepalive_connections=15,  # Avoid overwhelming broker keep-alive pools
+            max_connections=30,  # Cap concurrent broker sockets to prevent disconnects
+            keepalive_expiry=10.0,  # Recycle idle connections before broker closes them
         )
 
         client = _BrokerClient(

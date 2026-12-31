@@ -77,6 +77,7 @@ def test_hybrid_history_fyers_primary_and_shoonya_fallback(tmp_path, monkeypatch
     from services import hybrid_data_router as hdr
 
     monkeypatch.setattr(hdr, "_CACHE_DIR", tmp_path / "fyers_cache")
+    monkeypatch.setattr(hdr, "_SHOONYA_CACHE_DIR", tmp_path / "shoonya_cache")
     mock_fyers = MagicMock()
     mock_fyers.history.return_value = {
         "s": "ok",
@@ -99,14 +100,22 @@ def test_hybrid_history_fyers_primary_and_shoonya_fallback(tmp_path, monkeypatch
         patch(
             "services.history_service.get_history_with_auth",
             return_value=(True, {"status": "success", "data": [{"timestamp": 1700000300, "close": 102.0}]}, 200),
-        ),
+        ) as mock_shoonya,
     ):
         ok2, payload2, code2 = hdr.get_hybrid_history(
+            "RELIANCE", "NSE", "5m", "2026-01-01", "2026-01-02"
+        )
+        # Re-fetching after restart/repeat must hit persistent Shoonya disk cache (0 extra broker calls)
+        ok3, payload3, code3 = hdr.get_hybrid_history(
             "RELIANCE", "NSE", "5m", "2026-01-01", "2026-01-02"
         )
     assert ok2 is True
     assert code2 == 200
     assert payload2["source"] == "shoonya"
+    assert ok3 is True
+    assert code3 == 200
+    assert payload3["source"] == "shoonya"
+    mock_shoonya.assert_called_once()
 
 
 def test_agent_ai_toolkit_sandbox_order_routing():

@@ -14,7 +14,7 @@ import hashlib
 import json
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -29,8 +29,13 @@ logger = get_logger(__name__)
 
 _IST = timezone(timedelta(hours=5, minutes=30))
 _CACHE_DIR = Path("market_lab/data/fyers_cache")
+_SHOONYA_CACHE_DIR = Path("market_lab/data/shoonya_cache")
 _QUOTA_PATH = Path("keys/fyers_quota_state.json")
 _CACHE_LOCK = threading.Lock()
+_RAM_LRU_MAX = 128
+_RAM_HISTORY_LRU: OrderedDict[tuple[str, str, str, str, str, str], tuple[float, int, list[dict[str, Any]]]] = OrderedDict()
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT_HISTORY: dict[tuple[str, str, str, str, str, bool], dict[str, Any]] = {}
 _FYERS_RATE_LOCK = threading.Lock()
 _FYERS_QUOTA_LOCK = threading.Lock()
 _LAST_FYERS_CALL = 0.0
@@ -38,29 +43,30 @@ _MIN_FYERS_INTERVAL = 0.25  # 4 req/sec ceiling (Standard limit: 5 req/sec)
 _FYERS_BACKOFF_UNTIL = 0.0
 
 # Fyers v3 Standard Data API limits: 5 req/sec, 50 req/min, 5,000 req/day.
-# Keep safe headroom so we never trigger the >3/day per-minute block and always
-# leave reserve capacity for Option Chain / OI Profile / backup quotes.
-_FYERS_MAX_PER_MIN = 40
+# Because Shoonya has higher capacity for bulk/derivative history, keep Fyers
+# strictly for lightweight/short-span spot & index lookups and route heavier
+# spans to Shoonya.
+_FYERS_MAX_PER_MIN = 25
 _FYERS_DAILY_LIMIT = 5000
-_FYERS_HISTORY_DAILY_CAP = 4200
-_FYERS_TOTAL_SOFT_CAP = 4900
+_FYERS_HISTORY_DAILY_CAP = 2500
+_FYERS_TOTAL_SOFT_CAP = 4500
 _FYERS_MIN_CALL_TIMES: deque[float] = deque()
 _FYERS_QUOTA_DATE: str = ""
 _FYERS_QUOTA_COUNT: int = 0
 
 _FYERS_ELIGIBLE_EXCHANGES = frozenset({"NSE", "BSE", "NSE_INDEX", "BSE_INDEX"})
 _FYERS_MAX_SPAN_DAYS: dict[str, int] = {
-    "1": 15,
-    "3": 15,
-    "5": 60,
-    "10": 60,
-    "15": 60,
-    "30": 60,
-    "45": 60,
-    "60": 180,
-    "120": 180,
-    "240": 180,
-    "D": 400,
+    "1": 5,
+    "3": 5,
+    "5": 20,
+    "10": 20,
+    "15": 20,
+    "30": 30,
+    "45": 30,
+    "60": 60,
+    "120": 90,
+    "240": 90,
+    "D": 180,
 }
 
 _FYERS_INDEX_MAP: dict[str, str] = {
@@ -260,10 +266,17 @@ def _throttle_fyers() -> None:
         _LAST_FYERS_CALL = time.monotonic()
 
 
-def _cache_key(symbol: str, exchange: str, interval: str, start_date: str, end_date: str) -> Path:
+def _cache_key(
+    symbol: str,
+    exchange: str,
+    interval: str,
+    start_date: str,
+    end_date: str,
+    cache_dir: Path = _CACHE_DIR,
+) -> Path:
     raw = f"{symbol.upper()}|{exchange.upper()}|{interval}|{start_date}|{end_date}"
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
-    return _CACHE_DIR / f"{digest}.json"
+    return cache_dir / f"{digest}.json"
 
 
 def _cache_ttl_seconds(interval: str, end_date: str = "") -> int:
@@ -281,19 +294,45 @@ def _cache_ttl_seconds(interval: str, end_date: str = "") -> int:
 
 
 def _read_history_cache(
-    symbol: str, exchange: str, interval: str, start_date: str, end_date: str
+    symbol: str,
+    exchange: str,
+    interval: str,
+    start_date: str,
+    end_date: str,
+    *,
+    cache_dir: Path = _CACHE_DIR,
 ) -> list[dict[str, Any]] | None:
-    path = _cache_key(symbol, exchange, interval, start_date, end_date)
-    if not path.is_file():
-        return None
     ttl = _cache_ttl_seconds(interval, end_date)
+    ram_key = (
+        str(cache_dir),
+        symbol.upper(),
+        exchange.upper(),
+        interval,
+        str(start_date),
+        str(end_date),
+    )
+    now = time.time()
     with _CACHE_LOCK:
+        ram_hit = _RAM_HISTORY_LRU.get(ram_key)
+        if ram_hit is not None:
+            saved_at, _, records = ram_hit
+            if (now - saved_at) <= ttl:
+                _RAM_HISTORY_LRU.move_to_end(ram_key)
+                return records
+            _RAM_HISTORY_LRU.pop(ram_key, None)
+
+        path = _cache_key(symbol, exchange, interval, start_date, end_date, cache_dir=cache_dir)
+        if not path.is_file():
+            return None
         try:
-            age = time.time() - path.stat().st_mtime
-            if age > ttl:
+            mtime = path.stat().st_mtime
+            if (now - mtime) > ttl:
                 return None
             payload = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(payload, list) and payload:
+                _RAM_HISTORY_LRU[ram_key] = (mtime, ttl, payload)
+                while len(_RAM_HISTORY_LRU) > _RAM_LRU_MAX:
+                    _RAM_HISTORY_LRU.popitem(last=False)
                 return payload
         except Exception:
             return None
@@ -307,16 +346,31 @@ def _write_history_cache(
     start_date: str,
     end_date: str,
     records: list[dict[str, Any]],
+    *,
+    cache_dir: Path = _CACHE_DIR,
 ) -> None:
     if not records:
         return
-    path = _cache_key(symbol, exchange, interval, start_date, end_date)
+    ttl = _cache_ttl_seconds(interval, end_date)
+    ram_key = (
+        str(cache_dir),
+        symbol.upper(),
+        exchange.upper(),
+        interval,
+        str(start_date),
+        str(end_date),
+    )
+    path = _cache_key(symbol, exchange, interval, start_date, end_date, cache_dir=cache_dir)
     with _CACHE_LOCK:
+        _RAM_HISTORY_LRU[ram_key] = (time.time(), ttl, records)
+        _RAM_HISTORY_LRU.move_to_end(ram_key)
+        while len(_RAM_HISTORY_LRU) > _RAM_LRU_MAX:
+            _RAM_HISTORY_LRU.popitem(last=False)
         try:
-            _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            cache_dir.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(records), encoding="utf-8")
         except Exception as exc:
-            logger.debug(f"Fyers history cache write skipped: {exc}")
+            logger.debug(f"History cache write skipped: {exc}")
 
 
 def get_shoonya_session_credentials() -> tuple[str | None, str | None, str | None]:
@@ -435,10 +489,65 @@ def get_hybrid_history(
 ) -> tuple[bool, dict[str, Any], int]:
     """Fetch OHLCV history with budget-aware Fyers v3 primary and Shoonya fallback.
 
-    Fyers is used for cash equities & indices with small/medium lookbacks when
-    ``allow_fyers=True`` and quota headroom remains. Derivatives (NFO/BFO/etc.),
-    background bulk downloads, and large intraday spans go straight to Shoonya.
+    Both Fyers and Shoonya responses are persisted to disk so restarting the
+    server or re-opening tabs does not re-burn broker API limits for the same
+    symbol/interval/date window. Concurrent identical calls are coalesced.
     """
+    flight_key = (
+        symbol.upper(),
+        exchange.upper(),
+        interval,
+        str(start_date),
+        str(end_date),
+        bool(allow_fyers),
+    )
+    leader_slot: dict[str, Any] | None = None
+    with _INFLIGHT_LOCK:
+        existing_slot = _INFLIGHT_HISTORY.get(flight_key)
+        if existing_slot is None:
+            leader_slot = {"event": threading.Event(), "result": None}
+            _INFLIGHT_HISTORY[flight_key] = leader_slot
+
+    if existing_slot is not None:
+        existing_slot["event"].wait(timeout=35.0)
+        res = existing_slot.get("result")
+        if res is not None:
+            return res
+
+    try:
+        result = _execute_hybrid_history(
+            symbol,
+            exchange,
+            interval,
+            start_date,
+            end_date,
+            auth_token=auth_token,
+            feed_token=feed_token,
+            broker=broker,
+            allow_fyers=allow_fyers,
+        )
+        if leader_slot is not None:
+            leader_slot["result"] = result
+        return result
+    finally:
+        if leader_slot is not None:
+            with _INFLIGHT_LOCK:
+                _INFLIGHT_HISTORY.pop(flight_key, None)
+                leader_slot["event"].set()
+
+
+def _execute_hybrid_history(
+    symbol: str,
+    exchange: str,
+    interval: str,
+    start_date: str,
+    end_date: str,
+    *,
+    auth_token: str | None = None,
+    feed_token: str | None = None,
+    broker: str | None = None,
+    allow_fyers: bool = True,
+) -> tuple[bool, dict[str, Any], int]:
     if allow_fyers:
         fyers_records = _fetch_fyers_history(symbol, exchange, interval, start_date, end_date)
         if fyers_records:
@@ -447,6 +556,22 @@ def get_hybrid_history(
                 {"status": "success", "source": "fyers", "data": fyers_records},
                 200,
             )
+
+    # Check persistent Shoonya disk cache before hitting broker API again
+    cached_shoonya = _read_history_cache(
+        symbol,
+        exchange,
+        interval,
+        start_date,
+        end_date,
+        cache_dir=_SHOONYA_CACHE_DIR,
+    )
+    if cached_shoonya:
+        return (
+            True,
+            {"status": "success", "source": broker or "shoonya", "data": cached_shoonya},
+            200,
+        )
 
     # Fallback / direct route to Shoonya
     if not auth_token or not broker:
@@ -459,6 +584,17 @@ def get_hybrid_history(
         )
         if ok and isinstance(payload, dict):
             payload.setdefault("source", broker)
+            rows = payload.get("data")
+            if isinstance(rows, list) and rows:
+                _write_history_cache(
+                    symbol,
+                    exchange,
+                    interval,
+                    start_date,
+                    end_date,
+                    rows,
+                    cache_dir=_SHOONYA_CACHE_DIR,
+                )
         return ok, payload, code
 
     return (

@@ -1,8 +1,35 @@
-import axios from 'axios'
+import axios, { type AxiosInstance, type AxiosRequestConfig, type AxiosResponse } from 'axios'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || ''
 const DEFAULT_API_TIMEOUT_MS = 30_000
 const CSRF_TIMEOUT_MS = 15_000
+
+// Single-flight deduplication for idempotent GET requests so React StrictMode
+// double-mounts or concurrent widget mounts share one network call.
+const inFlightGets = new Map<string, Promise<AxiosResponse<unknown>>>()
+
+function attachGetDedup(client: AxiosInstance, prefix: string): void {
+  const originalGet = client.get.bind(client)
+  client.get = (<T = unknown, R = AxiosResponse<T>, D = unknown>(
+    url: string,
+    config?: AxiosRequestConfig<D>
+  ): Promise<R> => {
+    if (config?.signal) {
+      return originalGet<T, R, D>(url, config) as unknown as Promise<R>
+    }
+    const paramsKey = config?.params ? JSON.stringify(config.params) : ''
+    const key = `${prefix}:${url}:${paramsKey}`
+    const existing = inFlightGets.get(key)
+    if (existing) {
+      return existing as unknown as Promise<R>
+    }
+    const req = (originalGet<T, R, D>(url, config) as unknown as Promise<R>).finally(() => {
+      inFlightGets.delete(key)
+    })
+    inFlightGets.set(key, req as unknown as Promise<AxiosResponse<unknown>>)
+    return req
+  }) as AxiosInstance['get']
+}
 
 // Single-flight deduplication so concurrent mutations share one CSRF fetch
 let inFlightCsrfPromise: Promise<string> | null = null
@@ -185,5 +212,8 @@ webClient.interceptors.response.use(
     return Promise.reject(error)
   }
 )
+
+attachGetDedup(apiClient, 'api')
+attachGetDedup(webClient, 'web')
 
 export default apiClient

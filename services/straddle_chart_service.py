@@ -375,7 +375,9 @@ def _compute_straddle_chart_data(
             return strike, side_key, opt_sym, lookup
 
         if leg_tasks:
-            workers = min(3, len(leg_tasks))
+            # Option legs route to Shoonya; 4 concurrent workers balance speed
+            # against Shoonya connection limits without triggering disconnects.
+            workers = min(4, len(leg_tasks))
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 results = list(pool.map(_fetch_leg, leg_tasks))
             done_mono = time.monotonic()
