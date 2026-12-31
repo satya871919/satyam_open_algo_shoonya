@@ -152,3 +152,6 @@ docs/audit/qa_audit/**/~$*
 # Fyers daily token cache & external AI engines
 keys/
 external_engines/
+
+# Runtime MarketLab / Screener / Broker caches (local only)
+market_lab/data/
