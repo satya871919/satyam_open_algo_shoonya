@@ -1,5 +1,6 @@
 # Ignore every PineScript study written on this machine
 *.oscript
+!Volume_Heat_Chart.oscript
 
 # But keep this .gitignore and the folder README
 !.gitignore

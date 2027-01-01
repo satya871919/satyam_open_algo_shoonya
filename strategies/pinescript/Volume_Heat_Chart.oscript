@@ -1,0 +1,157 @@
+//@version=6
+indicator('SR Breaks + Vol Average Logic', shorttitle = 'SR Breaks Average Vol', overlay = true, max_boxes_count = 50, max_labels_count = 500)
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 𝙐𝙎𝙀𝙍 𝙄𝙉𝙋𝙐𝙏𝙎
+// ---------------------------------------------------------------------------------------------------------------------
+bool show_sr_boxes = input.bool(true, 'Show SR Boxes', group = 'Settings')
+bool show_yellow_panel = input.bool(true, 'Show SR High Volume Panel & Bar Color', group = 'Settings')
+int lookbackPeriod = input.int(20, 'Lookback Period', minval = 1, group = 'Settings')
+int vol_len = input.int(2, 'Delta Volume Filter Length', group = 'Settings')
+float box_withd = input.float(0.5, 'Adjust SR Box Width', maxval = 1000, minval = 0, step = 0.1)
+
+int sr_vol_avg_len = input.int(20, 'Volume Average Length', group = 'Settings', tooltip = 'Kitni candles ka average volume nikalna hai')
+float vol_multi = input.float(1.2, 'Volume Multiplier', step = 0.1, group = 'Settings', tooltip = '1.0 = Average se zyada, 1.5 = Average se 50% zyada, 2.0 = Double Volume')
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 𝙋𝙍𝙀-𝘾𝘼𝙇𝘾𝙐𝙇𝘼𝙏𝙀𝘿 𝙁𝙐𝙉𝘾𝙏𝙄𝙊𝙉𝙎 (For Speed Optimization)
+// ---------------------------------------------------------------------------------------------------------------------
+float rawRange = math.max(high - low, 0.05)
+float bodySize = math.abs(close - open)
+float synthVol = math.max(rawRange, 2.0 * rawRange - bodySize) * 100.0
+float effVol = volume > 0 ? volume : synthVol
+
+// Fast Delta Volume
+var bool isBuyVolume = true
+if close > open
+    isBuyVolume := true
+else if close < open
+    isBuyVolume := false
+float Vol = isBuyVolume ? effVol : -effVol
+
+// Heavy TA calls pre-calculated once per bar
+float atr200 = nz(ta.atr(200), nz(ta.atr(50), rawRange))
+float vol_hi = ta.highest(Vol / 2.5, vol_len)
+float vol_lo = ta.lowest(Vol / 2.5, vol_len)
+
+float highest_vol_25 = math.max(ta.highest(effVol, 25), 1.0)
+float avgVolume = math.max(ta.sma(effVol, sr_vol_avg_len), 1.0)
+
+// 'close' par Pivot taaki box seedha body par bane
+float pivotHigh = ta.pivothigh(close, lookbackPeriod, lookbackPeriod)
+float pivotLow = ta.pivotlow(close, lookbackPeriod, lookbackPeriod)
+
+// Fast Volume Formatter (Crypto Compatible M/B/K)
+formatVolume(v) =>
+    float absVol = math.abs(v)
+    string sign = v < 0 ? "-" : ""
+    if absVol >= 1000000000
+        sign + str.tostring(absVol / 1000000000, "0.00") + " B"
+    else if absVol >= 1000000
+        sign + str.tostring(absVol / 1000000, "0.00") + " M"
+    else if absVol >= 1000
+        sign + str.tostring(absVol / 1000, "0.00") + " K"
+    else
+        sign + str.tostring(absVol, "0.00")
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 𝙎𝙐𝙋𝙋𝙊𝙍𝙏 / 𝙍𝙀𝙎𝙄𝙎𝙏𝘼𝙉𝘾𝙀 𝙇𝙊𝙂𝙄𝘾
+// ---------------------------------------------------------------------------------------------------------------------
+var float supportLevel = na
+var float supportLevel_1 = na
+var float resistanceLevel = na
+var float resistanceLevel_1 = na
+
+var box sup = na
+var box res = na
+var color res_color = na
+var color sup_color = na
+
+float withd = atr200 * box_withd
+
+// Support Logic
+if not na(pivotLow) and Vol > vol_hi
+    supportLevel := pivotLow
+    supportLevel_1 := supportLevel - withd
+    chart.point topLeft = chart.point.from_index(bar_index - lookbackPeriod, supportLevel)
+    chart.point bottomRight = chart.point.from_index(bar_index, supportLevel_1)
+    sup_color := color.from_gradient(effVol, 0, highest_vol_25, color.new(color.green, 90), color.new(color.green, 30))
+    if show_sr_boxes
+        sup := box.new(top_left = topLeft, bottom_right = bottomRight, border_color = color.green, border_width = 1, bgcolor = sup_color, text = 'Vol: ' + formatVolume(Vol), text_color = chart.fg_color, text_size = size.small)
+
+// Resistance Logic
+if not na(pivotHigh) and Vol < vol_lo
+    resistanceLevel := pivotHigh
+    resistanceLevel_1 := resistanceLevel + withd
+    chart.point topLeft = chart.point.from_index(bar_index - lookbackPeriod, resistanceLevel_1)
+    chart.point bottomRight = chart.point.from_index(bar_index, resistanceLevel)
+    res_color := color.from_gradient(effVol, 0, highest_vol_25, color.new(color.red, 90), color.new(color.red, 30))
+    if show_sr_boxes
+        res := box.new(top_left = topLeft, bottom_right = bottomRight, border_color = color.red, border_width = 1, bgcolor = res_color, text = 'Vol: ' + formatVolume(Vol), text_color = chart.fg_color, text_size = size.small)
+
+// Update right side of boxes dynamically
+if not na(sup)
+    sup.set_right(bar_index + 1)
+if not na(res)
+    res.set_right(bar_index + 1)
+
+// Breakout Conditions
+bool brekout_res = ta.crossover(close, resistanceLevel_1)
+bool res_holds = ta.crossunder(high, resistanceLevel)
+bool sup_holds = ta.crossover(low, supportLevel)
+bool brekout_sup = ta.crossunder(close, supportLevel_1)
+
+// Color Updates
+if brekout_sup and not na(sup)
+    sup.set_bgcolor(color.new(color.red, 80))
+    sup.set_border_color(color.red)
+if sup_holds and not na(sup)
+    sup.set_bgcolor(sup_color)
+    sup.set_border_color(color.green)
+if brekout_res and not na(res)
+    res.set_bgcolor(color.new(color.green, 80))
+    res.set_border_color(color.new(color.green, 0))
+if res_holds and not na(res)
+    res.set_bgcolor(res_color)
+    res.set_border_color(color.new(color.red, 0))
+
+// Track SR flippings
+var bool res_is_sup = false
+var bool sup_is_res = false
+if brekout_res
+    res_is_sup := true
+else if res_holds
+    res_is_sup := false
+if brekout_sup
+    sup_is_res := true
+else if sup_holds
+    sup_is_res := false
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 𝙑𝙄𝙎𝙐𝘼𝙇𝙄𝙕𝘼𝙏𝙄𝙊𝙉𝙎 & 𝙇𝘼𝘽𝙀𝙇𝙎
+// ---------------------------------------------------------------------------------------------------------------------
+plotchar(res_holds, 'Resistance Holds', '◆', color = #e92929, size = size.tiny, location = location.abovebar, offset = -1)
+plotchar(sup_holds, 'Support Holds', '◆', color = #20ca26, size = size.tiny, location = location.belowbar, offset = -1)
+plotchar(brekout_res and res_is_sup[1], 'Resistance as Support Holds', '◆', color = #20ca26, size = size.tiny, location = location.belowbar, offset = -1)
+plotchar(brekout_sup and sup_is_res[1], 'Support as Resistance Holds', '◆', color = #e92929, size = size.tiny, location = location.abovebar, offset = -1)
+
+if brekout_sup and not sup_is_res[1]
+    label.new(bar_index, supportLevel, text = 'Break Sup', style = label.style_label_down, color = #7e1e1e, textcolor = chart.fg_color, size = size.small)
+if brekout_res and not res_is_sup[1]
+    label.new(bar_index, resistanceLevel, text = 'Break Res', style = label.style_label_up, color = #2b6d2d, textcolor = chart.fg_color, size = size.small)
+
+// --- NEW LOGIC: SR ZONE AVERAGE VOLUME YELLOW CANDLE ---
+float zoneBuffer = withd
+bool nearSupport = (not na(supportLevel)) and (low <= supportLevel + zoneBuffer) and (high >= supportLevel - zoneBuffer)
+bool nearResistance = (not na(resistanceLevel)) and (high >= resistanceLevel - zoneBuffer) and (low <= resistanceLevel + zoneBuffer)
+
+bool isHighVolCandle = effVol > (avgVolume * vol_multi)
+bool isSRHighVol = isHighVolCandle and (nearSupport or nearResistance)
+
+barcolor(show_yellow_panel and isSRHighVol ? color.yellow : na)
+
+if show_yellow_panel and isSRHighVol
+    bool isSellers = close < open
+    string zoneType = isSellers ? "Sellers\n+" : "Buyers\n-"
+    string labelText = zoneType + formatVolume(effVol)
+    label.new(bar_index, isSellers ? high : low, text = labelText, style = isSellers ? label.style_label_down : label.style_label_up, color = color.yellow, textcolor = color.black, size = size.small)
