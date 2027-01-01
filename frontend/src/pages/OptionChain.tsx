@@ -647,7 +647,9 @@ const OptionChainSideRow = React.memo(function OptionChainSideRow({
             key={key}
             className={cn(
               COL_WIDTH_CLASS,
-              side === 'ce' ? 'text-right' : 'text-left'
+              side === 'ce' ? 'text-right' : 'text-left',
+              key === 'ce_ltp' && 'pr-4',
+              key === 'pe_ltp' && 'pl-4'
             )}
           >
             {renderValue(key)}
@@ -1452,7 +1454,8 @@ export default function OptionChain() {
                               key={key}
                               className={cn(
                                 COL_WIDTH_CLASS,
-                                'text-[11px] font-medium text-muted-foreground text-right truncate'
+                                'text-[11px] font-medium text-muted-foreground text-right truncate',
+                                key === 'ce_ltp' && 'pr-4'
                               )}
                             >
                               {colDef?.label}
@@ -1490,7 +1493,8 @@ export default function OptionChain() {
                               key={key}
                               className={cn(
                                 COL_WIDTH_CLASS,
-                                'text-[11px] font-medium text-muted-foreground text-left truncate'
+                                'text-[11px] font-medium text-muted-foreground text-left truncate',
+                                key === 'pe_ltp' && 'pl-4'
                               )}
                             >
                               {colDef?.label}
