@@ -1078,6 +1078,11 @@ class ShoonyaWebSocketAdapter(BaseBrokerWebSocketAdapter):
         "session expired"/"invalid token") and stop the reconnect loop. The
         close callback owns the actual reconnect scheduling — we just set the
         running flag here so it short-circuits."""
+        err_str = str(error)
+        if "opcode=8" in err_str and ("\\x03\\xe8" in err_str or "goodbye" in err_str):
+            self.logger.debug(f"Shoonya WebSocket normal close frame: {error}")
+            return
+
         self.logger.error(f"Shoonya WebSocket error: {error}")
 
         # is_auth_error() inherited from BaseBrokerWebSocketAdapter

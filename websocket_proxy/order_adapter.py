@@ -275,6 +275,12 @@ class BaseOrderUpdateAdapter(ABC):
                     "Not retrying until the next broker login."
                 )
                 return
+            err_str = str(error)
+            if "opcode=8" in err_str and ("\\x03\\xe8" in err_str or "goodbye" in err_str):
+                self.logger.debug(
+                    f"Order-update WS normal close ({self.broker_name}/{self.user_id}): {error}"
+                )
+                return
             self.logger.warning(
                 f"Order-update WS error ({self.broker_name}/{self.user_id}): {error}"
             )

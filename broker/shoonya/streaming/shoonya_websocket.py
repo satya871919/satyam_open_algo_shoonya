@@ -527,6 +527,10 @@ class ShoonyaWebSocket:
 
     def _on_error(self, ws, error) -> None:
         """Handle WebSocket connection errors"""
+        err_str = str(error)
+        if "opcode=8" in err_str and ("\\x03\\xe8" in err_str or "goodbye" in err_str):
+            self.logger.debug(f"WebSocket normal close frame: {error}")
+            return
         self.logger.error(f"WebSocket error: {error}")
         self._call_external_callback(self.on_error, ws, error)
 
@@ -648,7 +652,7 @@ class ShoonyaWebSocket:
             self.logger.debug("Waiting for heartbeat thread to stop")
             thread.join(timeout=self.THREAD_JOIN_TIMEOUT)
             if thread.is_alive():
-                self.logger.warning("Heartbeat thread did not terminate within timeout")
+                self.logger.debug("Heartbeat thread did not terminate within timeout")
         with self._heartbeat_lock:
             # SW-R6-2 fix: Only null if still pointing to the thread we joined,
             # to avoid nulling a new thread started by a concurrent _start_heartbeat
