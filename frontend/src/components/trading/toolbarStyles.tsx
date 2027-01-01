@@ -17,10 +17,10 @@ import { cn } from '@/lib/utils'
 
 /** A toolbar control at rest: label and glyph only, a fill on hover. */
 export const TB_BTN =
-  'inline-flex h-7 shrink-0 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-1.5 text-[13px] font-medium leading-none text-foreground/80 outline-none transition-colors duration-100 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 active:bg-accent/70 disabled:pointer-events-none disabled:opacity-35 data-[state=open]:bg-accent data-[state=open]:text-foreground [&_svg]:shrink-0'
+  'inline-flex h-6 shrink-0 select-none items-center justify-center gap-1 whitespace-nowrap rounded-md px-1 text-[11px] font-medium leading-none text-foreground/80 outline-none transition-colors duration-100 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 active:bg-accent/70 disabled:pointer-events-none disabled:opacity-35 data-[state=open]:bg-accent data-[state=open]:text-foreground [&_svg]:size-3.5 [&_svg]:shrink-0'
 
 /** Layered onto TB_BTN for a square, glyph-only control. */
-export const TB_ICON = 'w-7 px-0'
+export const TB_ICON = 'w-6 px-0'
 
 /**
  * Layered onto TB_BTN while a toggle is on or a mode is running: a soft fill
@@ -38,12 +38,12 @@ export const TB_LABEL_WIDE = 'hidden min-[1800px]:inline'
 
 /** The count chip Indicators and Compare wear. */
 export const TB_COUNT =
-  'rounded bg-primary/15 px-1 py-0.5 text-[10px] font-semibold leading-none text-primary tabular-nums'
+  'rounded bg-primary/15 px-1 py-0.5 text-[9px] font-semibold leading-none text-primary tabular-nums'
 
 /** A hairline between groups: shorter than the controls, centred on them. */
 export function ToolbarDivider({ className }: { className?: string }) {
   return (
-    <div aria-hidden="true" className={cn('mx-0.5 h-[18px] w-px shrink-0 bg-border', className)} />
+    <div aria-hidden="true" className={cn('mx-0.5 h-3.5 w-px shrink-0 bg-border', className)} />
   )
 }
 

@@ -115,11 +115,18 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
     <>
       {/* Dual-broker live & data status badges */}
       {dualStatus && (
-        <div className="hidden xl:flex flex-col items-end justify-center gap-[1px] leading-none">
+        <div
+          className={cn(
+            'hidden xl:flex flex-col items-end justify-center leading-none shrink-0',
+            toolbar ? 'gap-[1px]' : 'gap-[2px]'
+          )}
+        >
           <Badge
             variant="outline"
             className={cn(
-              'h-[11px] px-1 py-0 text-[7.5px] leading-none font-medium',
+              toolbar
+                ? 'h-[9px] px-1 py-0 text-[7px] leading-none font-medium'
+                : 'h-[11px] px-1.5 py-0 text-[7.5px] leading-none font-medium',
               dualStatus.fyers_data === 'Connected'
                 ? 'border-emerald-500/50 text-emerald-600 dark:text-emerald-400'
                 : 'border-rose-500/50 text-rose-600 dark:text-rose-400'
@@ -131,7 +138,9 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
           <Badge
             variant="outline"
             className={cn(
-              'h-[11px] px-1 py-0 text-[7.5px] leading-none font-medium',
+              toolbar
+                ? 'h-[9px] px-1 py-0 text-[7px] leading-none font-medium'
+                : 'h-[11px] px-1.5 py-0 text-[7.5px] leading-none font-medium',
               dualStatus.shoonya_live === 'Logged In'
                 ? 'border-emerald-500/50 text-emerald-600 dark:text-emerald-400'
                 : 'border-rose-500/50 text-rose-600 dark:text-rose-400'
@@ -142,6 +151,7 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
           </Badge>
           <a
             href={dualStatus.flattrade_data === 'Connected' ? undefined : '/flattrade/login'}
+            className="flex leading-none"
             title={
               dualStatus.flattrade_data === 'Connected'
                 ? 'Flattrade PiConnectTP Fast Data Feed'
@@ -151,7 +161,9 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
             <Badge
               variant="outline"
               className={cn(
-                'h-[11px] px-1 py-0 text-[7.5px] leading-none font-medium',
+                toolbar
+                  ? 'h-[9px] px-1 py-0 text-[7px] leading-none font-medium'
+                  : 'h-[11px] px-1.5 py-0 text-[7.5px] leading-none font-medium',
                 dualStatus.flattrade_data === 'Connected'
                   ? 'border-emerald-500/50 text-emerald-600 dark:text-emerald-400'
                   : 'border-rose-500/50 text-rose-600 dark:text-rose-400 cursor-pointer hover:bg-rose-500/10'
