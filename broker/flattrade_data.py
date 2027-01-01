@@ -20,6 +20,7 @@ import pandas as pd
 import pyotp
 import pytz
 import requests
+from requests.adapters import HTTPAdapter
 
 from utils.logging import get_logger
 
@@ -31,13 +32,28 @@ _AUTH_URL = "https://auth.flattrade.in/"
 _SESSION_URL = "https://authapi.flattrade.in/auth/session"
 _FTAUTH_URL = "https://authapi.flattrade.in/ftauth"
 _TOKEN_URL = "https://authapi.flattrade.in/trade/apitoken"
-_BASE_URL = "https://piconnect.flattrade.in/PiConnectTP"
+_BASE_URL = "https://piconnect.flattrade.in/PiConnectAPI"
 
 _lock = threading.Lock()
 _cached_token: str | None = None
 _cached_date: str | None = None
 _last_error: str | None = None
 _login_thread: threading.Thread | None = None
+_http_session: requests.Session | None = None
+_token_cache: dict[tuple[str, str], tuple[str, str]] = {}
+
+
+def _get_http_session() -> requests.Session:
+    global _http_session
+    if _http_session is None:
+        with _lock:
+            if _http_session is None:
+                sess = requests.Session()
+                adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+                sess.mount("https://", adapter)
+                sess.mount("http://", adapter)
+                _http_session = sess
+    return _http_session
 
 _EXCH_MAP = {
     "NSE": "NSE",
@@ -252,11 +268,15 @@ def get_flattrade_status() -> dict[str, Any]:
 
 
 def _resolve_noren_token(symbol: str, exchange: str) -> tuple[str, str] | None:
+    sym_up = symbol.strip().upper()
+    exch_up = exchange.strip().upper()
+    cache_key = (sym_up, exch_up)
+    cached = _token_cache.get(cache_key)
+    if cached is not None:
+        return cached
     try:
         from database.symbol import SymToken, db_session
 
-        sym_up = symbol.strip().upper()
-        exch_up = exchange.strip().upper()
         row = (
             db_session.query(SymToken.token, SymToken.brexchange)
             .filter(SymToken.symbol == sym_up, SymToken.exchange == exch_up)
@@ -264,7 +284,9 @@ def _resolve_noren_token(symbol: str, exchange: str) -> tuple[str, str] | None:
         )
         if row and row[0]:
             ft_exch = _EXCH_MAP.get(exch_up, row[1] or exch_up)
-            return str(row[0]), ft_exch
+            val = (str(row[0]), ft_exch)
+            _token_cache[cache_key] = val
+            return val
     except Exception as exc:
         logger.debug("Flattrade token lookup failed for %s:%s: %s", exchange, symbol, exc)
     return None
@@ -276,7 +298,7 @@ def _post_piconnect(endpoint: str, payload: dict[str, Any]) -> dict[str, Any] | 
         return None
     body = f"jData={json.dumps(payload, separators=(',', ':'))}&jKey={tok}"
     try:
-        resp = requests.post(
+        resp = _get_http_session().post(
             f"{_BASE_URL}/{endpoint}",
             data=body,
             headers={"Content-Type": "application/x-www-form-urlencoded"},

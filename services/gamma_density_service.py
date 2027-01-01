@@ -153,18 +153,9 @@ def calculate_gamma_density(
         Tuple of (success, response_data, status_code)
     """
     try:
-        try:
-            from opengreeks import black76
-        except ImportError:
-            logger.error("opengreeks library not installed.")
-            return (
-                False,
-                {
-                    "status": "error",
-                    "message": "Gamma Density requires the opengreeks library. Install with: pip install opengreeks",
-                },
-                500,
-            )
+        from utils.black76_fallback import get_black76
+
+        black76 = get_black76()
 
         # 1. Option chain with OI + LTP. 23 each side of ATM = 47 strikes / 94
         #    symbols, sized to fit broker multiquote OI buckets (see oi_tracker).

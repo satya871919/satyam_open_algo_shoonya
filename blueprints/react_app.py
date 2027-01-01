@@ -866,6 +866,19 @@ def serve_apple_touch_icon():
     return send_from_directory(FRONTEND_DIST, "apple-touch-icon.png", max_age=86400)
 
 
+@react_bp.route("/manifest.webmanifest")
+def serve_manifest():
+    """Serve PWA web app manifest."""
+    if not is_react_frontend_available():
+        return "Not found", 404
+    return send_from_directory(
+        FRONTEND_DIST,
+        "manifest.webmanifest",
+        mimetype="application/manifest+json",
+        max_age=86400,
+    )
+
+
 @react_bp.route("/images/<path:filename>")
 def serve_images(filename):
     """Serve images from React dist."""

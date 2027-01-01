@@ -68,6 +68,9 @@ class TrafficLoggerMiddleware:
                     "user_id": getattr(g, "user_id", None),
                 }
                 _traffic_log_executor.submit(_write_traffic_log, payload)
+            except RuntimeError as e:
+                if "shutdown" not in str(e).lower():
+                    logger.exception(f"Error logging traffic: {e}")
             except Exception as e:
                 logger.exception(f"Error logging traffic: {e}")
 

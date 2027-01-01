@@ -256,6 +256,7 @@ def cycle(stocks_too, structure):
     syms = list(meta)
     fetch(([s + ".NS" for s in syms] if stocks_too else []) + list(INDICES.values()))
     now_m = M.minute_now()
+    pending_reads = []
     if stocks_too:
         stocks = {}
         for s in syms:
@@ -278,11 +279,9 @@ def cycle(stocks_too, structure):
                 row["pdh"], row["pdl"] = round(dly["pdh"], 2), round(dly["pdl"], 2)
                 row["liq"] = [k for k, hit in (("PDH", (nse.get("high") or 0) > dly["pdh"]), ("PDL", 0 < (nse.get("low") or 1e12) < dly["pdl"])) if hit]
             old = STATE["stocks"].get(s, {})
+            row["read"] = old.get("read")
             if structure or "read" not in old:
-                rd = _read(b)
-                row["read"] = rd and {k: rd[k] for k in ("struct", "ob", "fvg", "ev")}
-            else:
-                row["read"] = old.get("read")
+                pending_reads.append((s, b))
             # where the stock stood 15 minutes ago, for the bead's trail
             p = row["path"]
             row["trail"] = next((v for m, v in reversed(p) if m <= now_m - 15), None) if p else None
@@ -309,9 +308,25 @@ def cycle(stocks_too, structure):
                   "from_open": round((g["ltp"] / base - 1) * 100, 2), "path": path(cl, base),
                   "bars": [[round(float(x), 2) for x in r] for r in b[["open", "high", "low", "close"]].values] if b is not None else [],
                   "read": rd, "expiry": next_expiry(k), "delay": int(time.time() - g["time"]) if g.get("time") else None}
+    # Publish prices & rankings immediately so the UI is never blank while broker/SMC enrich runs.
+    with LOCK:
+        STATE.update(stocks=stocks, indices=idx, time=datetime.now(UTC).isoformat(timespec="seconds"))
+    # Overlay real-time Shoonya + Flattrade + Fyers quotes onto indices and top active stocks.
     _broker_boost(stocks if stocks_too else None, idx)
     with LOCK:
         STATE.update(stocks=stocks, indices=idx, time=datetime.now(UTC).isoformat(timespec="seconds"))
+    # Compute Smart Money structure (BOS/CHoCH/OB/FVG) in the background after prices are live.
+    if pending_reads:
+        for i, (s, b) in enumerate(pending_reads):
+            rd = _read(b)
+            row = stocks.get(s)
+            if row is not None:
+                row["read"] = rd and {k: rd[k] for k in ("struct", "ob", "fvg", "ev")}
+            if (i + 1) % 50 == 0:
+                with LOCK:
+                    STATE["time"] = datetime.now(UTC).isoformat(timespec="seconds")
+        with LOCK:
+            STATE.update(stocks=stocks, time=datetime.now(UTC).isoformat(timespec="seconds"))
 
 
 def next_expiry(key):

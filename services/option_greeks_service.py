@@ -175,21 +175,11 @@ def get_expiry_datetime(
 
 
 def check_opengreeks_availability():
-    """Check if opengreeks library is available"""
-    try:
-        from opengreeks.black76 import implied_volatility as black_iv  # noqa: F401
+    """Check if opengreeks (or pure-Python Black-76 fallback) is available"""
+    from utils.black76_fallback import get_black76
 
-        return True, None, None
-    except ImportError:
-        logger.error("opengreeks library not installed. Install with: pip install opengreeks")
-        return (
-            False,
-            {
-                "status": "error",
-                "message": "Option Greeks calculation requires opengreeks library. Install with: pip install opengreeks",
-            },
-            500,
-        )
+    get_black76()
+    return True, None, None
 
 
 def parse_option_symbol(
@@ -464,9 +454,11 @@ def calculate_chain_greeks(
 
     try:
         import numpy as np
-        from opengreeks import black76
+        from utils.black76_fallback import get_black76
+
+        black76 = get_black76()
     except ImportError:
-        logger.error("opengreeks not installed; option chain Greeks unavailable")
+        logger.error("numpy/black76 unavailable; option chain Greeks unavailable")
         return list(empty), list(empty)
 
     if forward_price <= 0 or time_to_expiry_years <= 0:
@@ -595,26 +587,16 @@ def calculate_greeks(
         Tuple of (success, response_dict, status_code)
     """
     try:
-        # opengreeks is lazy-loaded to keep startup snappy (Rust core, NumPy-only deps).
-        try:
-            from opengreeks import black76
+        # Use opengreeks when available; fall back to pure-Python Black-76 if blocked.
+        from utils.black76_fallback import get_black76
 
-            black_delta = black76.delta
-            black_gamma = black76.gamma
-            black_iv = black76.implied_volatility
-            black_rho = black76.rho
-            black_theta = black76.theta
-            black_vega = black76.vega
-        except ImportError:
-            logger.error("opengreeks library not installed.")
-            return (
-                False,
-                {
-                    "status": "error",
-                    "message": "Option Greeks calculation requires opengreeks library. Install with: pip install opengreeks",
-                },
-                500,
-            )
+        black76 = get_black76()
+        black_delta = black76.delta
+        black_gamma = black76.gamma
+        black_iv = black76.implied_volatility
+        black_rho = black76.rho
+        black_theta = black76.theta
+        black_vega = black76.vega
 
         # Parse option symbol with custom expiry time if provided
         base_symbol, expiry, strike, opt_type = parse_option_symbol(

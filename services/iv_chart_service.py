@@ -156,9 +156,10 @@ def get_iv_chart_data(
     Returns:
         Tuple of (success, response_dict, status_code)
     """
-    try:
-        from opengreeks.black76 import implied_volatility as black_iv  # noqa: F401
-    except ImportError:
+    from utils.black76_fallback import get_black76
+
+    black76 = get_black76()
+    if black76 is None:
         return (
             False,
             {
@@ -397,21 +398,14 @@ def _calculate_iv_series(df_option, df_underlying, strike, expiry_dt, flag, inte
     Returns:
         List of dicts with time (unix seconds), iv, option_price, underlying_price
     """
-    from opengreeks.black76 import (
-        delta as black_delta,
-    )
-    from opengreeks.black76 import (
-        gamma as black_gamma,
-    )
-    from opengreeks.black76 import (
-        implied_volatility as black_iv,
-    )
-    from opengreeks.black76 import (
-        theta as black_theta,
-    )
-    from opengreeks.black76 import (
-        vega as black_vega,
-    )
+    from utils.black76_fallback import get_black76
+
+    _b76 = get_black76()
+    black_delta = _b76.delta
+    black_gamma = _b76.gamma
+    black_iv = _b76.implied_volatility
+    black_theta = _b76.theta
+    black_vega = _b76.vega
 
     iv_data = []
 

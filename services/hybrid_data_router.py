@@ -15,6 +15,7 @@ import json
 import threading
 import time
 from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -768,50 +769,75 @@ def get_hybrid_multiquotes(
     if not items:
         return out
 
-    # 1. Shoonya primary (chunks of 40)
+    # 1. Shoonya primary (parallel chunks of 40)
     auth_token, feed_token, broker = get_shoonya_session_credentials()
     if auth_token and broker:
         try:
             from services.quotes_service import get_multiquotes_with_auth
 
             req_items = [{"symbol": s.upper(), "exchange": e.upper()} for s, e in items]
-            for i in range(0, len(req_items), 40):
-                chunk = req_items[i : i + 40]
-                ok, payload, _ = get_multiquotes_with_auth(
-                    auth_token, feed_token, broker, chunk
-                )
-                if not ok or payload.get("status") != "success":
-                    continue
-                for res in payload.get("results") or []:
-                    if res.get("status") != "success":
+            chunks = [req_items[i : i + 40] for i in range(0, len(req_items), 40)]
+
+            def _fetch_shoonya_chunk(chunk):
+                return get_multiquotes_with_auth(auth_token, feed_token, broker, chunk)
+
+            with ThreadPoolExecutor(max_workers=min(4, len(chunks))) as pool:
+                futs = [pool.submit(_fetch_shoonya_chunk, ch) for ch in chunks]
+                for fut in as_completed(futs):
+                    try:
+                        ok, payload, _ = fut.result()
+                    except Exception as exc:
+                        logger.debug(f"Shoonya multiquotes chunk failed: {exc}")
                         continue
-                    d = res.get("data") or {}
-                    ltp = float(d.get("ltp") or 0)
-                    if ltp <= 0:
+                    if not ok or payload.get("status") != "success":
                         continue
-                    prev = float(d.get("prev_close") or 0)
-                    key = (str(res.get("symbol") or "").upper(), str(res.get("exchange") or "").upper())
-                    out[key] = {
-                        "ltp": round(ltp, 2),
-                        "prev": round(prev, 2) if prev else None,
-                        "open": d.get("open"),
-                        "high": d.get("high"),
-                        "low": d.get("low"),
-                        "volume": d.get("volume") or 0,
-                        "pct": round((ltp / prev - 1) * 100, 2) if prev > 0 else None,
-                        "live": True,
-                        "source": broker,
-                    }
+                    for res in payload.get("results") or []:
+                        # OpenAlgo's multiquotes omits per-item `status` on success.
+                        if res.get("status") not in (None, "success"):
+                            continue
+                        d = res.get("data") or {}
+                        ltp = float(d.get("ltp") or 0)
+                        if ltp <= 0:
+                            continue
+                        prev = float(d.get("prev_close") or 0)
+                        key = (
+                            str(res.get("symbol") or "").upper(),
+                            str(res.get("exchange") or "").upper(),
+                        )
+                        out[key] = {
+                            "ltp": round(ltp, 2),
+                            "prev": round(prev, 2) if prev else None,
+                            "open": d.get("open"),
+                            "high": d.get("high"),
+                            "low": d.get("low"),
+                            "volume": d.get("volume") or 0,
+                            "pct": round((ltp / prev - 1) * 100, 2) if prev > 0 else None,
+                            "live": True,
+                            "source": broker,
+                        }
         except Exception as exc:
             logger.debug(f"Shoonya multiquotes failed: {exc}")
 
-    # 2. Flattrade PiConnectTP fill for any missing items (NSE/NFO/BSE/BFO/MCX)
-    for sym, exch in items:
-        key = (sym.upper(), exch.upper())
-        if key not in out:
-            fq = get_flattrade_quote(sym, exch)
-            if fq is not None:
-                out[key] = fq
+    # 2. Flattrade PiConnectAPI parallel fill for any missing items (NSE/NFO/BSE/BFO/MCX)
+    ft_missing = [
+        (sym.upper(), exch.upper())
+        for sym, exch in items
+        if (sym.upper(), exch.upper()) not in out
+    ]
+    if ft_missing:
+        with ThreadPoolExecutor(max_workers=min(8, len(ft_missing))) as pool:
+            fut_map = {
+                pool.submit(get_flattrade_quote, sym, exch): (sym, exch)
+                for sym, exch in ft_missing
+            }
+            for fut in as_completed(fut_map):
+                key = fut_map[fut]
+                try:
+                    fq = fut.result()
+                except Exception:
+                    fq = None
+                if fq is not None:
+                    out[key] = fq
 
     # 3. Fyers v3 fill/backup for any missing spot/index items (chunks of 50)
     missing = [

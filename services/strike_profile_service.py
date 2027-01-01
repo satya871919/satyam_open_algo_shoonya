@@ -162,9 +162,11 @@ def find_gamma_flip(
 
     try:
         import numpy as np
-        from opengreeks import black76
+        from utils.black76_fallback import get_black76
+
+        black76 = get_black76()
     except ImportError:
-        logger.error("opengreeks not installed; gamma flip unavailable")
+        logger.error("numpy/black76 unavailable; gamma flip unavailable")
         return None
 
     strikes = np.asarray([leg[0] for leg in legs], dtype=float)
