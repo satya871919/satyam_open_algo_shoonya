@@ -21,9 +21,11 @@ class Health(Resource):
                 "serviceId": "openalgo",
                 "fyers_data": dual["fyers_data"],
                 "fyers_quota": dual["fyers_quota"],
+                "flattrade_data": dual["flattrade_data"],
                 "shoonya_live": dual["shoonya_live"],
                 "brokers": {
                     "fyers": dual["fyers"],
+                    "flattrade": dual["flattrade"],
                     "shoonya": dual["shoonya"],
                 },
             }

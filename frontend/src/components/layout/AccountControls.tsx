@@ -115,30 +115,30 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
     <>
       {/* Dual-broker live & data status badges */}
       {dualStatus && (
-        <div className="hidden xl:flex flex-col items-end justify-center gap-0.5 leading-none">
+        <div className="hidden xl:flex flex-col items-end justify-center gap-[1px] leading-none">
           <Badge
             variant="outline"
             className={cn(
-              'h-3 px-1.5 py-0 text-[8.5px] leading-none font-medium',
+              'h-[11px] px-1 py-0 text-[7.5px] leading-none font-medium',
               dualStatus.fyers_data === 'Connected'
-                ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
-                : 'border-amber-500/40 text-amber-600 dark:text-amber-400'
+                ? 'border-emerald-500/50 text-emerald-600 dark:text-emerald-400'
+                : 'border-rose-500/50 text-rose-600 dark:text-rose-400'
             )}
             title="Fyers v3 Historical & Backup Data Feed"
           >
-            Fyers: {dualStatus.fyers_data}
+            Fyers: {dualStatus.fyers_data === 'Connected' ? 'Connected' : 'Not Connected'}
           </Badge>
           <Badge
             variant="outline"
             className={cn(
-              'h-3 px-1.5 py-0 text-[8.5px] leading-none font-medium',
+              'h-[11px] px-1 py-0 text-[7.5px] leading-none font-medium',
               dualStatus.shoonya_live === 'Logged In'
-                ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
-                : 'border-muted-foreground/30 text-muted-foreground'
+                ? 'border-emerald-500/50 text-emerald-600 dark:text-emerald-400'
+                : 'border-rose-500/50 text-rose-600 dark:text-rose-400'
             )}
             title="Shoonya Live Execution & WebSocket Session"
           >
-            Shoonya: {dualStatus.shoonya_live}
+            Shoonya: {dualStatus.shoonya_live === 'Logged In' ? 'Connected' : 'Not Connected'}
           </Badge>
           <a
             href={dualStatus.flattrade_data === 'Connected' ? undefined : '/flattrade/login'}
@@ -151,13 +151,13 @@ export function AccountControls({ variant = 'navbar' }: { variant?: 'navbar' | '
             <Badge
               variant="outline"
               className={cn(
-                'h-3 px-1.5 py-0 text-[8.5px] leading-none font-medium',
+                'h-[11px] px-1 py-0 text-[7.5px] leading-none font-medium',
                 dualStatus.flattrade_data === 'Connected'
-                  ? 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
-                  : 'border-amber-500/40 text-amber-600 dark:text-amber-400 cursor-pointer hover:bg-amber-500/10'
+                  ? 'border-emerald-500/50 text-emerald-600 dark:text-emerald-400'
+                  : 'border-rose-500/50 text-rose-600 dark:text-rose-400 cursor-pointer hover:bg-rose-500/10'
               )}
             >
-              Flattrade: {dualStatus.flattrade_data}
+              Flattrade: {dualStatus.flattrade_data === 'Connected' ? 'Connected' : 'Not Connected'}
             </Badge>
           </a>
         </div>

@@ -191,13 +191,13 @@ def flattrade_auto_login(force: bool = False) -> tuple[bool, str]:
         auth_payload = {
             "UserName": client_id,
             "Password": pwd_hash,
+            "PAN_DOB": otp,
             "App": "",
-            "Tod": "",
-            "Dv": "",
-            "OTP": otp,
+            "ClientID": "",
             "Key": "",
             "APIKey": api_key,
             "Sid": sid,
+            "Override": "",
             "Source": "AUTHPAGE",
         }
         auth_resp = sess.post(_FTAUTH_URL, json=auth_payload, headers=headers, timeout=10)

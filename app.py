@@ -380,9 +380,11 @@ def create_app():
 
         from broker.fyers_auto_login import start_fyers_autologin_async
         from broker.flattrade_data import start_flattrade_autologin_async
+        from broker.shoonya.api.auto_login import start_shoonya_autologin_async
 
         start_fyers_autologin_async()
         start_flattrade_autologin_async()
+        start_shoonya_autologin_async(db_ready=db_ready_event, app=app)
 
         from services.order_update_service import start_order_update_adapters_on_boot
 
