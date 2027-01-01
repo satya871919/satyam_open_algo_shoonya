@@ -293,6 +293,20 @@ def _cache_ttl_seconds(interval: str, end_date: str = "") -> int:
     return 120
 
 
+def _is_stale_intraday_before_close(saved_at: float, end_date: str) -> bool:
+    """Reject a cache entry written before today's 15:31 IST close once market has closed."""
+    now_ist = _today_ist()
+    today_str = now_ist.strftime("%Y-%m-%d")
+    if end_date and str(end_date)[:10] < today_str:
+        return False
+    close_ist = now_ist.replace(hour=15, minute=31, second=0, microsecond=0)
+    if now_ist >= close_ist:
+        saved_ist = datetime.fromtimestamp(saved_at, tz=UTC).astimezone(_IST)
+        if saved_ist.strftime("%Y-%m-%d") == today_str and saved_ist < close_ist:
+            return True
+    return False
+
+
 def _read_history_cache(
     symbol: str,
     exchange: str,
@@ -316,7 +330,7 @@ def _read_history_cache(
         ram_hit = _RAM_HISTORY_LRU.get(ram_key)
         if ram_hit is not None:
             saved_at, _, records = ram_hit
-            if (now - saved_at) <= ttl:
+            if (now - saved_at) <= ttl and not _is_stale_intraday_before_close(saved_at, end_date):
                 _RAM_HISTORY_LRU.move_to_end(ram_key)
                 return records
             _RAM_HISTORY_LRU.pop(ram_key, None)
@@ -326,7 +340,7 @@ def _read_history_cache(
             return None
         try:
             mtime = path.stat().st_mtime
-            if (now - mtime) > ttl:
+            if (now - mtime) > ttl or _is_stale_intraday_before_close(mtime, end_date):
                 return None
             payload = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(payload, list) and payload:

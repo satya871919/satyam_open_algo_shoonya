@@ -189,6 +189,9 @@ export default function IVChart() {
 
         inst.series.setData(points)
         inst.chart.fitContent()
+        requestAnimationFrame(() => {
+          inst.chart.fitContent()
+        })
       }
     }
   }, [])
